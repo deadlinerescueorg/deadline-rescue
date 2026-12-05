@@ -1,7 +1,7 @@
 """Scheduling inputs and work sessions, independent of storage and OR-Tools."""
 
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
 from functools import cache
@@ -429,6 +429,7 @@ class ScheduleRequest:
     logged_work: tuple[LoggedWork, ...] = ()
     rest: RestRules = field(default_factory=RestRules)
     rest_allowed_once: bool = False
+    pinned_sessions: tuple[Session, ...] = ()
     window_start: datetime = field(init=False)
     window_end: datetime = field(init=False)
     _day_boundaries: tuple[datetime, ...] = field(init=False, repr=False)
@@ -467,6 +468,22 @@ class ScheduleRequest:
         object.__setattr__(self, "window_start", boundaries[0])
         object.__setattr__(self, "window_end", boundaries[-1])
         object.__setattr__(self, "_day_boundaries", boundaries)
+
+    def with_pins(self, pins: Iterable[Session]) -> "ScheduleRequest":
+        """Expand stored runs into the future half-hours in this planning window."""
+        active = set()
+        for pin in pins:
+            start = pin.start
+            while start + BLOCK <= min(pin.end, self.window_end):
+                if start >= max(self.now, self.window_start):
+                    active.add(Session(pin.task_id, start, start + BLOCK))
+                start += BLOCK
+        return replace(
+            self,
+            pinned_sessions=tuple(
+                sorted(active, key=lambda session: (session.start, session.task_id))
+            ),
+        )
 
     def free_block_starts(self) -> tuple[datetime, ...]:
         """Return the starts of every whole free 30-minute block, in order.
