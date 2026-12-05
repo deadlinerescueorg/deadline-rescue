@@ -364,75 +364,108 @@ class _CatalogModel(BaseModel):
     reasoning: _CatalogReasoning | None = None
 
 
-class _Catalog(BaseModel):
-    data: list[_CatalogModel]
-
-
-# Seconds to wait for the public model catalog, and before retrying after it
-# failed. A failure only means "send no reasoning cap" for that long.
+# Seconds to wait for the public model catalog, before retrying after it
+# failed, and before a good copy is fetched again. A failure only means "send no
+# reasoning cap" for that long; a refresh keeps a model that stopped reasoning
+# by default from being capped (and so switched on) indefinitely.
 CATALOG_TIMEOUT_SECONDS = 5.0
 CATALOG_RETRY_SECONDS = 300.0
+CATALOG_TTL_SECONDS = 86_400.0
+# OpenRouter routing suffixes the catalog does not list; the model behind one
+# reasons exactly like the plain ID.
+ROUTING_SUFFIXES = (":nitro", ":floor", ":online", ":exacto")
 
 
 class _CatalogCache:
     """Process-wide answer to "does this model reason by default?".
 
     ``reasons`` maps a model ID to that answer, from OpenRouter's catalog;
-    ``None`` means not fetched yet, or the last fetch failed at ``failed_at``.
+    ``None`` means not fetched yet, expired, or the last fetch failed.
+    ``fetched_at`` and ``failed_at`` are monotonic times of the last good and
+    last failed fetch. Primed catalogs (tests, offline replays) never expire.
     """
 
     lock = Lock()
     reasons: dict[str, bool] | None = None
+    fetched_at: float | None = None
     failed_at: float | None = None
 
 
 def prime_reasoning_catalog(catalog: Mapping[str, bool] | None) -> None:
-    """Replace the cached catalog (``None`` forgets it); for tests."""
+    """Replace the cached catalog (``None`` forgets it); it never expires.
+
+    For tests and for offline runs that must not reach the network.
+    """
     with _CatalogCache.lock:
         _CatalogCache.reasons = None if catalog is None else dict(catalog)
+        _CatalogCache.fetched_at = None
         _CatalogCache.failed_at = None
 
 
-def reasons_by_default(
-    provider: Provider, model: str, transport: httpx2.BaseTransport | None = None
-) -> bool:
+def _fetch_catalog(url: str) -> dict[str, bool]:
+    """Fetch the public catalog: model ID -> reasons by default (or always).
+
+    Entries are validated one at a time so a single malformed one is skipped
+    instead of voiding the whole catalog. The request is unauthenticated and
+    uses the real network, never a model transport that tests or evaluation
+    replays substitute for the provider.
+    """
+    seconds = CATALOG_TIMEOUT_SECONDS
+    response = send_within_deadline(
+        httpx2.Request("GET", url), limits=RequestLimits(seconds, seconds)
+    )
+    response.raise_for_status()
+    data = response.json()["data"]
+    reasons: dict[str, bool] = {}
+    for raw in data:
+        try:
+            entry = _CatalogModel.model_validate(raw)
+        except ValidationError:
+            continue
+        reasoning = entry.reasoning
+        reasons[entry.id] = reasoning is not None and (
+            reasoning.mandatory or reasoning.default_enabled
+        )
+    return reasons
+
+
+def reasons_by_default(provider: Provider, model: str) -> bool:
     """Say whether ``model`` thinks without being asked to.
 
     OpenRouter treats ``reasoning.max_tokens`` as "turn reasoning on", so a cap
     sent to a model that would not otherwise reason makes every turn spend the
     student's tokens and time on thinking. The cap is therefore sent only to a
-    model the public catalog lists as reasoning by default (or always). The
-    catalog needs no key and is fetched once per process. An unlisted model, a
-    provider without a catalog or a failed fetch (retried after
-    ``CATALOG_RETRY_SECONDS``) all answer ``False``: no cap, no opt-in.
+    model the public catalog lists as reasoning by default (or always), looked
+    up by its ID with any routing suffix such as ``:nitro`` removed if the full
+    ID is not listed. The catalog needs no key; it is fetched on first use and
+    again after ``CATALOG_TTL_SECONDS``. An unlisted model, a provider without
+    a catalog or a failed fetch (retried after ``CATALOG_RETRY_SECONDS``) all
+    answer ``False``: no cap, no opt-in.
     """
     if provider.models_url is None:
         return False
     with _CatalogCache.lock:
-        failed_at = _CatalogCache.failed_at
+        now = monotonic()
+        fetched_at, failed_at = _CatalogCache.fetched_at, _CatalogCache.failed_at
+        if fetched_at is not None and now - fetched_at >= CATALOG_TTL_SECONDS:
+            _CatalogCache.reasons = None
         if _CatalogCache.reasons is None and (
-            failed_at is None or monotonic() - failed_at >= CATALOG_RETRY_SECONDS
+            failed_at is None or now - failed_at >= CATALOG_RETRY_SECONDS
         ):
             try:
-                response = send_within_deadline(
-                    httpx2.Request("GET", provider.models_url),
-                    limits=RequestLimits(
-                        CATALOG_TIMEOUT_SECONDS, CATALOG_TIMEOUT_SECONDS
-                    ),
-                    transport=transport,
-                )
-                response.raise_for_status()
-                catalog = _Catalog.model_validate_json(response.content)
-            except (httpx2.HTTPError, ValidationError):
+                _CatalogCache.reasons = _fetch_catalog(provider.models_url)
+            except (httpx2.HTTPError, ValueError, KeyError, TypeError):
                 LOG.warning("OpenRouter model catalog unavailable; no reasoning cap")
-                _CatalogCache.failed_at = monotonic()
+                _CatalogCache.failed_at = now
             else:
-                _CatalogCache.reasons = {
-                    entry.id: entry.reasoning is not None
-                    and (entry.reasoning.mandatory or entry.reasoning.default_enabled)
-                    for entry in catalog.data
-                }
-        return bool(_CatalogCache.reasons and _CatalogCache.reasons.get(model))
+                _CatalogCache.fetched_at = now
+        reasons = _CatalogCache.reasons or {}
+    if model in reasons:
+        return reasons[model]
+    for suffix in ROUTING_SUFFIXES:
+        if model.endswith(suffix):
+            return reasons.get(model.removesuffix(suffix), False)
+    return False
 
 
 # Student-facing text for a reply that hit the output cap.
@@ -515,9 +548,7 @@ class ChatCompletionsModel:
     ) -> ModelReply:
         """Send one deterministic chat-completions request with the tool list."""
         extras = dict(self.extra_body)
-        if "reasoning" in extras and not reasons_by_default(
-            self.provider, self.name, self._transport
-        ):
+        if "reasoning" in extras and not reasons_by_default(self.provider, self.name):
             # A reasoning cap would switch thinking on for this model.
             del extras["reasoning"]
         payload: dict[str, Any] = {
