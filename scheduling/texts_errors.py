@@ -31,6 +31,7 @@ _EN: Final[dict[str, str]] = {
     ),
     "pins_changed": ("Pins changed. Replan or unpin the sessions before approval."),
     "pin_conflict": "Some pinned times no longer fit. Review your pinned sessions.",
+    "stale_link": "Your plan inputs changed. Preview the step link again.",
     "link_cycle": ("That order would create a loop between assignment steps."),
     "link_limit": ("This assignment already has the maximum number of earlier steps."),
     "move_same_time": "Choose a different start time.",
@@ -89,6 +90,7 @@ _ES: Final[dict[str, str]] = {
         "antes de aprobar."
     ),
     "pin_conflict": "Algunos horarios fijados ya no encajan. Revisa esas sesiones.",
+    "stale_link": "Tu plan cambió. Vuelve a previsualizar el orden de los pasos.",
     "link_cycle": ("Ese orden crearía un ciclo entre los pasos."),
     "link_limit": ("Esta tarea ya tiene el máximo de pasos anteriores."),
     "move_same_time": "Elige otra hora de inicio.",

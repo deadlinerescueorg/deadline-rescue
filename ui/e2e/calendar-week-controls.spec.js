@@ -100,6 +100,9 @@ test("scrub the plan, preserve a pinned block and preview a dragged step link", 
   ).toBeVisible();
   await preview.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(preview).toBeHidden();
+  await expect(
+    map.getByRole("button", { name: "Link assignment steps" }),
+  ).toBeFocused();
 
   await page.setViewportSize({ width: 390, height: 850 });
   await map.getByRole("button", { name: "Link assignment steps" }).click();
@@ -123,7 +126,7 @@ test("scrub the plan, preserve a pinned block and preview a dragged step link", 
   try {
     const saved = page.waitForResponse(
       (res) =>
-        res.request().method() === "PATCH" && res.url().endsWith(later.id),
+        res.request().method() === "POST" && res.url().endsWith("/apply-link"),
     );
     await preview.getByRole("button", { name: "Save link and replan" }).click();
     expect((await saved).ok()).toBeTruthy();

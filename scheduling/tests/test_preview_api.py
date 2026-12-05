@@ -409,7 +409,9 @@ class PreviewApiTests(unittest.TestCase):
         self.assertEqual(result["result"]["solver_status"], "PIN_CONFLICT")
         self.assertTrue(
             any(
-                issue["task_id"] == source.task_id and issue["code"] == "busy"
+                issue["task_id"] == source.task_id
+                and issue["code"] == "busy"
+                and datetime.fromisoformat(issue["session"]["start"]) == source.start
                 for issue in result["result"]["violations"]
             )
         )
@@ -425,12 +427,14 @@ class PreviewApiTests(unittest.TestCase):
         )
         preview = self.client.post("/api/scheduling/preview", json=PREVIEW).json()
         version = preview["version_id"]
-        endpoint = f"/api/scheduling/versions/{version}/preview-link"
+        path = f"/api/scheduling/versions/{version}"
+        endpoint = path + "/preview-link"
         link = {"earlier": ASSIGNMENT_ID, "later": OUTSIDE_ID}
         before = self.client.get("/api/intake/workspace").json()
         response = self.client.post(endpoint, json=link)
         response.raise_for_status()
-        proposal = response.json()
+        answer = response.json()
+        proposal = answer["preview"]
         self.assertEqual(proposal["status"], "fits")
         self.assertEqual(
             [row["task_id"] for row in proposal["sessions"]],
@@ -440,11 +444,100 @@ class PreviewApiTests(unittest.TestCase):
             proposal["sessions"][0]["end"], proposal["sessions"][1]["start"]
         )
         self.assertEqual(self.client.get("/api/intake/workspace").json(), before)
-        self.client.patch(
-            f"/api/intake/tasks/{ASSIGNMENT_ID}",
-            json={"prerequisites": [OUTSIDE_ID]},
-        ).raise_for_status()
-        self.assertEqual(self.client.post(endpoint, json=link).status_code, 422)
+        pinned = preview["result"]["sessions"][-1]
+        pin = {
+            "version_id": version,
+            "task_id": pinned["task_id"],
+            "start": pinned["start"],
+            "enabled": True,
+        }
+        pins = "/api/scheduling/pins"
+        self.client.put(pins, json=pin).raise_for_status()
+        confirm = {**link, "revision": answer["revision"], "status": "fits"}
+        applied = path + "/apply-link"
+        self.assertEqual(self.client.post(applied, json=confirm).status_code, 409)
+        self.assertEqual(
+            self.client.get("/api/intake/workspace").json()["tasks"], before["tasks"]
+        )
+        self.client.put(pins, json={**pin, "enabled": False}).raise_for_status()
+        response = self.client.post(applied, json=confirm)
+        response.raise_for_status()
+        self.assertEqual(response.json(), "fits")
+        updated = self.client.get("/api/intake/workspace").json()["tasks"]
+        self.assertEqual(
+            next(row for row in updated if row["id"] == OUTSIDE_ID)["prerequisites"],
+            [ASSIGNMENT_ID],
+        )
+        reverse = {"earlier": OUTSIDE_ID, "later": ASSIGNMENT_ID}
+        self.assertEqual(self.client.post(endpoint, json=reverse).status_code, 422)
+
+    def test_link_confirmation_preserves_the_previewed_triage_mode(self) -> None:
+        """Require the same choice when a link means some work cannot fit."""
+        self.confirm(
+            {**task(ASSIGNMENT_ID, "2026-11-26T17:00:00"), "minutes": 30},
+            {**task(OUTSIDE_ID, "2026-11-25T09:30:00"), "minutes": 30},
+        )
+        baseline = self.client.post("/api/scheduling/preview", json=PREVIEW)
+        baseline.raise_for_status()
+        path = f"/api/scheduling/versions/{baseline.json()['version_id']}"
+        link = {"earlier": ASSIGNMENT_ID, "later": OUTSIDE_ID}
+        preview = self.client.post(path + "/preview-link", json=link)
+        preview.raise_for_status()
+        answer = preview.json()
+        self.assertEqual(answer["preview"]["status"], "triage")
+        confirm = {**link, "revision": answer["revision"]}
+        self.assertEqual(
+            self.client.post(
+                path + "/apply-link", json={**confirm, "status": "fits"}
+            ).status_code,
+            409,
+        )
+        response = self.client.post(
+            path + "/apply-link", json={**confirm, "status": "triage"}
+        )
+        response.raise_for_status()
+        self.assertEqual(response.json(), "triage")
+        updated = self.client.post(path + "/replan", json={**PREVIEW, "triage": True})
+        updated.raise_for_status()
+        self.assertEqual(updated.json()["result"]["status"], "triage")
+
+    def test_early_checkin_releases_the_pinned_run(self) -> None:
+        """An answered run stops reserving future work even before its start."""
+        with patch.dict(
+            app.dependency_overrides,
+            {planning_time: lambda: NOW - timedelta(minutes=10)},
+        ):
+            version = self.draft()
+            original = PlanStore(self.plan_path).get(
+                self.client.cookies[COOKIE_NAME], version
+            )
+            assert original is not None
+            source = session_blocks(original.sessions)[0]
+            pin = {
+                "version_id": version,
+                "task_id": source.task_id,
+                "start": source.start.isoformat(),
+                "enabled": True,
+            }
+            endpoint = "/api/scheduling/pins"
+            path = f"/api/scheduling/versions/{version}"
+            self.client.put(endpoint, json=pin).raise_for_status()
+            self.client.post(path + "/approve").raise_for_status()
+            receipt = self.client.post(
+                path + "/checkins",
+                json={
+                    "task_id": source.task_id,
+                    "start": pin["start"],
+                    "outcome": "done",
+                },
+            )
+            receipt.raise_for_status()
+            self.assertEqual(receipt.json()["logged_minutes"], 90)
+            self.assertEqual(self.client.get(endpoint).json()["pins"], [])
+            self.assertEqual(self.client.put(endpoint, json=pin).status_code, 409)
+            updated = self.client.post(path + "/replan", json=PREVIEW)
+            updated.raise_for_status()
+            self.assertEqual(updated.json()["result"]["status"], "feasible")
 
     def test_move_checks_ownership_source_and_current_inputs(self) -> None:
         """Use an exact session from a current version owned by this workspace."""

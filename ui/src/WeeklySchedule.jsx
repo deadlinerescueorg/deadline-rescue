@@ -110,8 +110,7 @@ function dayAndTime(iso, timeZone) {
 /**
  * Lay out one week: what falls on each day, and the hours worth showing.
  */
-function layout({ days, timeZone, sessions, busy, tasks, changes, awaiting }) {
-  const blocks = mergeSessions(sessions);
+function layout({ days, timeZone, blocks, busy, tasks, changes, awaiting }) {
   const movedFrom = new Map(
     (changes?.moved ?? []).map((m) => [sessionKey(m.current), m.previous]),
   );
@@ -209,6 +208,7 @@ export default function WeeklySchedule({
   pinConflicts,
   onPin,
   playheadTasks,
+  checkIns = [],
 }) {
   const { t } = useI18n();
   const [week, setWeek] = useState(() =>
@@ -229,10 +229,16 @@ export default function WeeklySchedule({
   const days = weekDays(startDate, shownWeek);
   const byTask = new Map((tasks ?? []).map((task) => [task.id, task]));
   const colors = colorSlots(tasks);
+  const checkedKeys = new Set(
+    checkIns.map(({ task_id, start }) => checkInKey(task_id, start)),
+  );
+  const blocks = mergeSessions(sessions);
+  const isChecked = ({ task_id, start }) =>
+    checkedKeys.has(checkInKey(task_id, start));
   const { columns, firstHour, lastHour } = layout({
     days,
     timeZone,
-    sessions,
+    blocks,
     busy,
     tasks,
     changes,
@@ -248,6 +254,7 @@ export default function WeeklySchedule({
       item.onPin =
         onPin &&
         !moveDisabled &&
+        !isChecked(item.block) &&
         (item.pin || Date.parse(item.block.start) >= now?.getTime()) &&
         (() => onPin(item.pin ?? item.block, !item.pin));
       if (item.pinConflict) {
@@ -255,6 +262,7 @@ export default function WeeklySchedule({
       }
       item.projected =
         projection &&
+        !isChecked(item.block) &&
         Date.parse(item.block.start) >= now?.getTime() &&
         Date.parse(item.block.end) <= projection.cutoff;
     }
@@ -267,6 +275,7 @@ export default function WeeklySchedule({
     return Boolean(
       requestMove &&
       !moveDisabled &&
+      !isChecked(block) &&
       Date.parse(block.start) >= now?.getTime() &&
       !pins.some((pin) => overlapsPin(block, pin)),
     );
@@ -341,7 +350,9 @@ export default function WeeklySchedule({
           startDate={startDate}
           timeZone={timeZone}
           tasks={playheadTasks}
-          sessions={sessions}
+          sessions={blocks
+            .filter((block) => !isChecked(block))
+            .flatMap((block) => block.parts)}
           now={now}
           projection={projection}
           onScrub={setProjection}

@@ -663,21 +663,17 @@ export default function App() {
     );
   }
 
-  function applyStepLink(earlier, later) {
+  function applyStepLink(versionPath, proposal, retry) {
     return run("step-link", async () => {
-      await api(
-        `/tasks/${encodeURIComponent(later.id)}`,
-        json(
-          {
-            prerequisites: [
-              ...new Set([...(later.prerequisites ?? []), earlier.id]),
-            ],
-            revision: later.revision,
-          },
-          "PATCH",
-        ),
-      );
+      let status;
+      try {
+        status = await requestJson(`${versionPath}/apply-link`, json(proposal));
+      } catch (error) {
+        if (error.status === 409) retry();
+        throw error;
+      }
       await refresh();
+      setTriageWanted(status === "triage");
       setReplanWanted(true);
       return t("weekControls.linkSaved");
     });

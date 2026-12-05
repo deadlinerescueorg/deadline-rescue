@@ -296,8 +296,25 @@ class PlanStore:
         with self._database() as database:
             return _read_pins(database, owner, as_utc(now))
 
+    @contextmanager
+    def hold_pins(
+        self, owner: str, expected: tuple[Session, ...], now: datetime
+    ) -> Iterator[None]:
+        """Hold pin writes while confirming a preview with a matching pin set."""
+        with self._database() as database:
+            database.execute("BEGIN IMMEDIATE")
+            if _read_pins(database, owner, as_utc(now)) != expected:
+                raise StalePinsError
+            yield
+
     def set_pin(
-        self, owner: str, pin: Session, now: datetime, *, enabled: bool
+        self,
+        owner: str,
+        pin: Session,
+        now: datetime,
+        *,
+        enabled: bool,
+        version_id: str | None = None,
     ) -> tuple[Session, ...]:
         """Set one exact pin or remove it, and return the new set atomically."""
         now = as_utc(now)
@@ -308,6 +325,15 @@ class PlanStore:
                 (owner, now.isoformat()),
             )
             if enabled:
+                if (
+                    version_id is not None
+                    and database.execute(
+                        "SELECT 1 FROM session_checkins WHERE owner = ?"
+                        " AND version_id = ? AND task_id = ? AND start = ?",
+                        (owner, version_id, pin.task_id, pin.start.isoformat()),
+                    ).fetchone()
+                ):
+                    raise StalePinsError
                 database.execute(
                     "INSERT INTO workspace_pins (owner, task, start, end)"
                     " VALUES (?, ?, ?, ?) ON CONFLICT(owner, task, start)"
@@ -542,6 +568,17 @@ class PlanStore:
                     stored.logged_minutes,
                     as_utc(recorded_at).isoformat(),
                     stored.actual_minutes,
+                ),
+            )
+            # A checked-in run is history even when answered before its end.
+            database.execute(
+                "DELETE FROM workspace_pins WHERE owner = ? AND task = ?"
+                " AND start < ? AND end > ?",
+                (
+                    owner,
+                    stored.task_id,
+                    stored.end.isoformat(),
+                    stored.start.isoformat(),
                 ),
             )
             return stored, False

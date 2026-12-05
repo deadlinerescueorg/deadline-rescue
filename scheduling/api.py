@@ -58,6 +58,7 @@ from intake.api import (
     PlanVersion,
     Short,
     Task,
+    TaskUpdate,
     check_recorded,
     edited_task,
     expire_workspace_cookie,
@@ -66,6 +67,7 @@ from intake.api import (
     planning_inputs,
     require_time,
     trial_inputs,
+    update_task,
 )
 from intake.api import Session as HistorySession
 from intake.api import app as intake_app
@@ -893,7 +895,20 @@ def set_pin(body: PinUpdate, ctx: Planning) -> PinList:
         if stored is None:
             raise LocalizedHTTPException(422, SCHEDULING_ERRORS, "session_not_in_plan")
         pin = stored
-    return PinList(ctx.store.set_pin(ctx.owner, pin, ctx.now, enabled=body.enabled))
+    try:
+        return PinList(
+            ctx.store.set_pin(
+                ctx.owner,
+                pin,
+                ctx.now,
+                enabled=body.enabled,
+                version_id=body.version_id,
+            )
+        )
+    except StalePinsError as error:
+        raise LocalizedHTTPException(
+            409, SCHEDULING_ERRORS, "move_source_unavailable"
+        ) from error
 
 
 class MoveRequest(BaseModel):
@@ -1333,7 +1348,10 @@ def _solve_what_if(
     not produce a plan, the first (infeasible) answer stands.
     """
     outcome = replan_schedule(request, previous_sessions=previous)
-    if outcome.schedule.status != SolveStatus.INFEASIBLE:
+    if (
+        outcome.schedule.status != SolveStatus.INFEASIBLE
+        or outcome.schedule.solver_status == "PIN_CONFLICT"
+    ):
         return outcome
     best = replan_schedule(request, previous_sessions=previous, triage=True)
     planned = (SolveStatus.FEASIBLE, SolveStatus.OPTIMAL, SolveStatus.TRIAGE)
@@ -1439,43 +1457,109 @@ class LinkPreviewRequest(BaseModel):
     later: UUID
 
 
+class LinkConfirmation(LinkPreviewRequest):
+    """Confirm the step link and the inputs used to preview it."""
+
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    status: Literal["fits", "triage"]
+
+
+@dataclass(frozen=True)
+class LinkPreview:
+    """A read-only preview and the revision required to apply it."""
+
+    preview: WhatIfPreview
+    revision: str
+
+
+def _link_plan(
+    version_id: str, body: LinkPreviewRequest, ctx: PlanningContext
+) -> tuple[ReplanInputs, TaskUpdate, str]:
+    previous = _owned_version(ctx.owner, version_id, ctx.store)
+    inputs = planning_inputs(ctx.owner)
+    earlier, later = str(body.earlier), str(body.later)
+    tasks = {task["id"]: task for task in inputs["tasks"]}
+    if earlier not in tasks or later not in tasks:
+        raise LocalizedHTTPException(404, SCHEDULING_ERRORS, "task_not_found")
+    graph = {key: set(task["prerequisites"]) for key, task in tasks.items()}
+    graph[later].add(earlier)
+    try:
+        stages.check_graph(graph, graph.keys())
+    except stages.LinkError as error:
+        raise LocalizedHTTPException(422, SCHEDULING_ERRORS, "link_cycle") from error
+    prerequisites = sorted(graph[later])
+    if len(prerequisites) > stages.MAX_PREREQUISITES:
+        raise LocalizedHTTPException(422, SCHEDULING_ERRORS, "link_limit")
+    update = TaskUpdate(
+        prerequisites=[UUID(key) for key in prerequisites],
+        revision=tasks[later]["revision"],
+    )
+    constraints = ctx.store.constraints(ctx.owner)
+    before = _input_revision(inputs, constraints)
+    inputs["tasks"] = [
+        {**task, "prerequisites": prerequisites} if task["id"] == later else task
+        for task in inputs["tasks"]
+    ]
+    window = PreviewRequest(
+        start_date=previous.request.start_date,
+        timezone=previous.request.timezone,
+    )
+    solved = SolvedInputs(inputs, constraints, ctx.store.pins(ctx.owner, ctx.now))
+    plan = replan_from(ctx.owner, previous, solved, window, ctx.now)
+    request = plan.adapted.request
+    revision = sha256(
+        repr(
+            (
+                version_id,
+                earlier,
+                later,
+                before,
+                solved.pins,
+                update.revision,
+                request.free_block_starts(),
+                tuple(request.daily_capacity()),
+            )
+        ).encode()
+    ).hexdigest()
+    return plan, update, revision
+
+
 @router.post("/versions/{version_id}/preview-link")
 def preview_link(
     version_id: str, body: LinkPreviewRequest, ctx: Planning
-) -> WhatIfPreview:
+) -> LinkPreview:
     """Preview a new order with current inputs and pins, without saving it."""
     with _what_if_slot(ctx.owner):
-        previous = _owned_version(ctx.owner, version_id, ctx.store)
-        inputs = planning_inputs(ctx.owner)
-        earlier, later = str(body.earlier), str(body.later)
-        graph = {task["id"]: set(task["prerequisites"]) for task in inputs["tasks"]}
-        if earlier not in graph or later not in graph:
-            raise LocalizedHTTPException(404, SCHEDULING_ERRORS, "task_not_found")
-        graph[later].add(earlier)
+        plan, _, revision = _link_plan(version_id, body, ctx)
+        outcome = _solve_what_if(plan.adapted.request, plan.previous.sessions)
+        preview = _what_if_response(
+            plan.adapted, plan.solved.inputs, outcome, plan.previous, ctx.lang
+        )
+        return LinkPreview(preview, revision)
+
+
+@router.post("/versions/{version_id}/apply-link")
+def apply_link(
+    version_id: str, body: LinkConfirmation, ctx: Planning
+) -> Literal["fits", "triage"]:
+    """Save the link once the student confirms a still-current preview."""
+    with _what_if_slot(ctx.owner):
+        plan, update, revision = _link_plan(version_id, body, ctx)
+        if revision != body.revision:
+            raise LocalizedHTTPException(409, SCHEDULING_ERRORS, "stale_link")
+        outcome = _solve_what_if(plan.adapted.request, plan.previous.sessions)
+        status = what_if_status(outcome.schedule.status)
+        _, _, latest_revision = _link_plan(version_id, body, ctx)
+        if status != body.status or latest_revision != revision:
+            raise LocalizedHTTPException(409, SCHEDULING_ERRORS, "stale_link")
         try:
-            stages.check_graph(graph, graph.keys())
-        except stages.LinkError as error:
+            with ctx.store.hold_pins(ctx.owner, plan.solved.pins, ctx.now):
+                update_task(body.later, update, ctx.owner)
+        except StalePinsError as error:
             raise LocalizedHTTPException(
-                422, SCHEDULING_ERRORS, "link_cycle"
+                409, SCHEDULING_ERRORS, "stale_link"
             ) from error
-        if len(graph[later]) > stages.MAX_PREREQUISITES:
-            raise LocalizedHTTPException(422, SCHEDULING_ERRORS, "link_limit")
-        inputs["tasks"] = [
-            {**task, "prerequisites": sorted(graph[later])}
-            if task["id"] == later
-            else task
-            for task in inputs["tasks"]
-        ]
-        window = PreviewRequest(
-            start_date=previous.request.start_date,
-            timezone=previous.request.timezone,
-        )
-        solved = SolvedInputs(
-            inputs, ctx.store.constraints(ctx.owner), ctx.store.pins(ctx.owner, ctx.now)
-        )
-        plan = replan_from(ctx.owner, previous, solved, window, ctx.now)
-        outcome = _solve_what_if(plan.adapted.request, previous.sessions)
-        return _what_if_response(plan.adapted, inputs, outcome, previous, ctx.lang)
+        return body.status
 
 
 @router.post("/versions/{version_id}/approve")

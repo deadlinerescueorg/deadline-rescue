@@ -15,11 +15,18 @@ export function pinId(pin) {
 }
 
 export function pinReasons(pin, conflicts, timeZone) {
-  const day = localDay(pin.start, timeZone);
+  const firstDay = localDay(pin.start, timeZone);
+  const lastDay = localDay(new Date(Date.parse(pin.end) - 1), timeZone);
   return [
     ...new Set(
       (conflicts?.violations ?? [])
-        .filter((issue) => issue.task_id === pin.task_id || issue.day === day)
+        .filter((issue) =>
+          issue.session
+            ? overlapsPin(pin, issue.session)
+            : issue.task_id === pin.task_id ||
+              issue.prerequisite_id === pin.task_id ||
+              (issue.day >= firstDay && issue.day <= lastDay),
+        )
         .map((issue) => issue.code),
     ),
   ];

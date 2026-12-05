@@ -17,7 +17,7 @@ Completed sessions are history, not plan, and are never checked against them.
 
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from zoneinfo import ZoneInfo
@@ -52,6 +52,7 @@ class ViolationCode(StrEnum):
     DEADLINE = "deadline"
     EFFORT = "effort"
     PINNED = "pinned"
+    PIN_PLAN = "pin_plan"
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,7 @@ class Violation:
     task_id: str | None = None
     day: date | None = None
     prerequisite_id: str | None = None
+    session: Session | None = None
 
 
 @dataclass(frozen=True)
@@ -182,7 +184,11 @@ def weighted_shortfall(request: ScheduleRequest, sessions: Sequence[Session]) ->
 
 
 def validate_schedule(
-    request: ScheduleRequest, sessions: Sequence[Session], *, partial: bool = False
+    request: ScheduleRequest,
+    sessions: Sequence[Session],
+    *,
+    partial: bool = False,
+    session_details: bool = False,
 ) -> tuple[Violation, ...]:
     """Return violations found in a candidate plan, or an empty tuple.
 
@@ -191,18 +197,35 @@ def validate_schedule(
     number up to its head-start target. With ``partial`` (a triage plan) a
     task may get fewer but never more, and a dependent may not start before
     any planned block of its prerequisite ends; all other hard rules are the
-    same.
+    same. With ``session_details``, include the exact block where a violation
+    can be traced to one session.
     """
     issues: list[Violation] = []
     normalized = _normalized(sessions, issues)
 
     tasks = {task.id: task for task in request.tasks}
-    last_end: datetime | None = None
+    longest: Session | None = None
     for session in sorted(normalized, key=lambda candidate: candidate.start):
-        if last_end is not None and session.start < last_end:
-            issues.append(Violation(ViolationCode.OVERLAP, session.task_id))
-        last_end = session.end if last_end is None else max(last_end, session.end)
-        issues.extend(_session_violations(request, session, tasks.get(session.task_id)))
+        if longest is not None and session.start < longest.end:
+            issues.append(
+                Violation(
+                    ViolationCode.OVERLAP,
+                    session.task_id,
+                    session=session if session_details else None,
+                )
+            )
+            if session_details:
+                issues.append(
+                    Violation(ViolationCode.OVERLAP, longest.task_id, session=longest)
+                )
+        if longest is None or session.end > longest.end:
+            longest = session
+        issues.extend(
+            replace(issue, session=session) if session_details else issue
+            for issue in _session_violations(
+                request, session, tasks.get(session.task_id)
+            )
+        )
 
     missing_pins = set(request.pinned_sessions) - set(normalized)
     issues.extend(

@@ -395,14 +395,17 @@ export default function DeadlineMap({
   onSaving,
   headingRef,
   onApplyLink,
+  pins,
 }) {
   const { t } = useI18n();
   const heading = useId();
   const [linking, setLinking] = useState(false);
   const [earlier, setEarlier] = useState(null);
   const [link, setLink] = useState(null);
+  const linkButton = useRef(null);
 
   function resetLink() {
+    linkButton.current?.focus();
     setLinking(false);
     setEarlier(null);
     setLink(null);
@@ -447,6 +450,7 @@ export default function DeadlineMap({
       {onApplyLink && versionPath && (
         <div className="week-controls__link">
           <button
+            ref={linkButton}
             type="button"
             className="secondary"
             aria-pressed={linking}
@@ -475,7 +479,7 @@ export default function DeadlineMap({
       />
       {link && linking && versionPath && (
         <StepLinkPreview
-          key={`${versionPath}:${link.earlier.id}:${link.later.id}`}
+          key={`${versionPath}:${link.earlier.id}:${link.later.id}:${JSON.stringify(pins)}`}
           {...{ versionPath, link, tasks, startDate, timeZone, disabled }}
           onApply={onApplyLink}
           onCancel={resetLink}

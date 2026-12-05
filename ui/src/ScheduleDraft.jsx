@@ -940,6 +940,7 @@ export default function ScheduleDraft({
             onSaving={setSlotSaving}
             headingRef={mapHeading}
             onApplyLink={onApplyLink}
+            pins={pins}
           />
           {version && savedSlotVersion === version && (
             <p role="status">{t("deadlineMap.status")}</p>
@@ -964,6 +965,7 @@ export default function ScheduleDraft({
               pinConflicts={pinConflicts}
               onPin={onPins && !stale ? updatePin : undefined}
               playheadTasks={!stale ? tasks : undefined}
+              checkIns={checkIns}
             />
           </div>
         </>
