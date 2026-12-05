@@ -7,7 +7,10 @@ from unittest.mock import patch
 
 import httpx2
 
+from agent import llm
 from agent.llm import (
+    CATALOG_RETRY_SECONDS,
+    CATALOG_TTL_SECONDS,
     CHAT_REASONING_TOKENS,
     MAX_OUTPUT_TOKENS,
     ChatCompletionsModel,
@@ -15,8 +18,9 @@ from agent.llm import (
     ModelErrorKind,
     model_from_env,
     prime_reasoning_catalog,
+    reasons_by_default,
 )
-from agent.providers import GEMINI, GEMINI_URL, OPENROUTER_URL
+from agent.providers import GEMINI, GEMINI_URL, OPENROUTER, OPENROUTER_URL
 
 REQUEST = httpx2.Request("POST", OPENROUTER_URL)
 TOOLS = [{"type": "function", "function": {"name": "get_workspace", "parameters": {}}}]
@@ -351,6 +355,114 @@ class OutputBudgetTests(unittest.TestCase):
         request = send.call_args.args[0]
         self.assertEqual(request.method, "GET")
         self.assertNotIn("authorization", request.headers)
+        self.assertNotIn("transport", send.call_args.kwargs)
+
+    def test_the_catalog_never_goes_through_the_model_transport(self) -> None:
+        """A replayed or recorded model transport must not see the catalog GET."""
+        seen: list[httpx2.Request] = []
+
+        def handle(request: httpx2.Request) -> httpx2.Response:
+            seen.append(request)
+            return completion({"content": "x"})
+
+        model = ChatCompletionsModel(
+            api_key="k",
+            model="vendor/model:free",
+            transport=httpx2.MockTransport(handle),
+        )
+        prime_reasoning_catalog(None)
+        listing = httpx2.Response(200, request=REQUEST, json={"data": []})
+        real_send = llm.send_within_deadline
+        catalog_requests: list[httpx2.Request] = []
+
+        def send(
+            request: httpx2.Request,
+            *,
+            limits: llm.RequestLimits,
+            transport: httpx2.BaseTransport | None = None,
+        ) -> httpx2.Response:
+            """Answer the catalog GET here and let the model POST run for real."""
+            if request.method == "GET":
+                catalog_requests.append(request)
+                return listing
+            return real_send(request, limits=limits, transport=transport)
+
+        with patch("agent.llm.send_within_deadline", side_effect=send):
+            model.complete([], [])
+        self.assertEqual([r.url.host for r in catalog_requests], ["openrouter.ai"])
+        self.assertEqual([r.method for r in seen], ["POST"])
+
+    def test_one_malformed_catalog_entry_does_not_void_the_rest(self) -> None:
+        """A drifted entry is skipped; the other models keep their answers."""
+        data = [
+            {"id": "v/bad", "reasoning": {"mandatory": None}},
+            {"id": "v/good", "reasoning": {"default_enabled": True}},
+        ]
+        listing = httpx2.Response(200, request=REQUEST, json={"data": data})
+        prime_reasoning_catalog(None)
+        with patch("agent.llm.send_within_deadline", return_value=listing):
+            self.assertTrue(reasons_by_default(OPENROUTER, "v/good"))
+            self.assertFalse(reasons_by_default(OPENROUTER, "v/bad"))
+
+    def test_a_catalog_that_is_not_a_listing_counts_as_unavailable(self) -> None:
+        """A 200 reply of the wrong shape is a failed fetch, not a crash."""
+        prime_reasoning_catalog(None)
+        bodies: list[object] = [{"data": 3}, {"nope": []}, [1]]
+        for body in bodies:
+            listing = httpx2.Response(200, request=REQUEST, json=body)
+            with self.subTest(body=body):
+                prime_reasoning_catalog(None)
+                with patch("agent.llm.send_within_deadline", return_value=listing):
+                    self.assertFalse(reasons_by_default(OPENROUTER, "v/good"))
+
+    def test_a_failed_fetch_is_retried_only_after_the_window(self) -> None:
+        """No request per turn while down; one more once the window has passed."""
+        prime_reasoning_catalog(None)
+        failure = httpx2.ConnectError("down")
+        with (
+            patch("agent.llm.send_within_deadline", side_effect=failure) as send,
+            patch("agent.llm.monotonic") as clock,
+        ):
+            clock.return_value = 1000.0
+            reasons_by_default(OPENROUTER, "v/m")
+            clock.return_value = 1000.0 + CATALOG_RETRY_SECONDS - 1
+            reasons_by_default(OPENROUTER, "v/m")
+            self.assertEqual(send.call_count, 1)
+            clock.return_value = 1000.0 + CATALOG_RETRY_SECONDS
+            reasons_by_default(OPENROUTER, "v/m")
+            self.assertEqual(send.call_count, 2)
+
+    def test_a_fetched_catalog_is_refreshed_after_its_lifetime(self) -> None:
+        """A model that stopped reasoning by default loses the cap after a day."""
+        first = {"data": [{"id": "v/m", "reasoning": {"default_enabled": True}}]}
+        later = {"data": [{"id": "v/m", "reasoning": {"default_enabled": False}}]}
+        replies = [
+            httpx2.Response(200, request=REQUEST, json=first),
+            httpx2.Response(200, request=REQUEST, json=later),
+        ]
+        prime_reasoning_catalog(None)
+        with (
+            patch("agent.llm.send_within_deadline", side_effect=replies) as send,
+            patch("agent.llm.monotonic") as clock,
+        ):
+            clock.return_value = 1000.0
+            self.assertTrue(reasons_by_default(OPENROUTER, "v/m"))
+            clock.return_value = 1000.0 + CATALOG_TTL_SECONDS - 1
+            self.assertTrue(reasons_by_default(OPENROUTER, "v/m"))
+            self.assertEqual(send.call_count, 1)
+            clock.return_value = 1000.0 + CATALOG_TTL_SECONDS
+            self.assertFalse(reasons_by_default(OPENROUTER, "v/m"))
+            self.assertEqual(send.call_count, 2)
+
+    def test_routing_suffixes_use_the_plain_models_answer(self) -> None:
+        """``:nitro`` and friends are not listed but reason like the base model."""
+        prime_reasoning_catalog({"v/m": True, "v/n": False, "v/m:free": False})
+        self.assertTrue(reasons_by_default(OPENROUTER, "v/m:nitro"))
+        self.assertTrue(reasons_by_default(OPENROUTER, "v/m:floor"))
+        self.assertFalse(reasons_by_default(OPENROUTER, "v/n:nitro"))
+        self.assertFalse(reasons_by_default(OPENROUTER, "v/m:free"))
+        self.assertFalse(reasons_by_default(OPENROUTER, "v/other:nitro"))
+        self.assertFalse(reasons_by_default(OPENROUTER, "v/m:mystery"))
 
     def test_reasoning_details_are_echoed_back_unchanged(self) -> None:
         """The provider's reasoning blocks reach the next request byte for byte."""

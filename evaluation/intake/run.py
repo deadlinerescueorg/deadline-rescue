@@ -66,7 +66,13 @@ import httpx2
 from fastapi.testclient import TestClient
 
 from agent.byok import KEY_HEADER, MODEL_HEADER, PROVIDER_HEADER
-from agent.llm import REASONING_FIELDS, RequestLimits, redact, send_within_deadline
+from agent.llm import (
+    REASONING_FIELDS,
+    RequestLimits,
+    prime_reasoning_catalog,
+    redact,
+    send_within_deadline,
+)
 from agent.providers import (
     UnknownProviderError,
     add_provider_arguments,
@@ -651,6 +657,11 @@ def evaluate(
         if log is None
         else {model_transport: lambda: httpx2.MockTransport(log.handle)}
     )
+    if log is not None and log.replaying:
+        # A replay is offline: skip the OpenRouter model-catalog lookup. The
+        # saved replies answer whatever request is sent, so the reasoning field
+        # it would add or drop changes nothing.
+        prime_reasoning_catalog({})
     results = []
     with (
         tempfile.TemporaryDirectory() as directory,
