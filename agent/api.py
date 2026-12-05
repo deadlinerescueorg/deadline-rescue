@@ -97,7 +97,9 @@ from .messages import (
     text,
 )
 from .proposals import apply_proposal
+from .rest_changes import StaleRestError
 from .texts_errors import AGENT_ERRORS
+from .texts_rest import REST_TEXT
 from .tools import Attachment, ToolContext, ToolError, refresh_plan
 
 logger = logging.getLogger(__name__)
@@ -699,6 +701,12 @@ def apply(
         memory.retire_proposal(owner, proposal.id)
         _log_proposal(ws, proposal, "error", "Not applied: the task changed.")
         raise HTTPException(409, text(lang, "task_changed")) from error
+    except StaleRestError as error:
+        # Rest rules were saved after the student saw this change: retire it
+        # exactly like a stale task edit instead of overwriting the newer save.
+        memory.retire_proposal(owner, proposal.id)
+        _log_proposal(ws, proposal, "error", "Not applied: the rest rules changed.")
+        raise HTTPException(409, REST_TEXT.text(lang, "rest_changed")) from error
     except (HTTPException, ValueError) as error:
         memory.release_proposal(owner, proposal.id)
         detail = error.detail if isinstance(error, HTTPException) else str(error)

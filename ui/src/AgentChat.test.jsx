@@ -808,6 +808,57 @@ describe("AgentChat", () => {
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   });
 
+  it("shows a rest or exam proposal as the server wrote it, with named log entries", async () => {
+    const rest = {
+      ...PROPOSAL,
+      id: "p-rest",
+      kind: "set_rest",
+      summary:
+        "Make Sunday a day off. Your plan will move Sunday's 2 sessions.",
+    };
+    const exam = {
+      ...PROPOSAL,
+      id: "p-exam",
+      kind: "set_task_kind",
+      summary:
+        "Mark Lab report as an exam, so its review is spread over several days.",
+    };
+    const entry = (name, kind, summary) => ({
+      turn: "t1",
+      kind,
+      name,
+      status: kind === "proposal" ? "pending" : "ok",
+      summary,
+      created: "x",
+    });
+    stub({
+      ...EMPTY_HISTORY,
+      proposals: [rest, exam],
+      actions: [
+        entry("propose_rest_update", "tool", "Proposal created."),
+        entry("propose_task_kind", "tool", "Proposal created."),
+        entry("set_rest", "proposal", "Student applied."),
+        entry("set_task_kind", "proposal", "Student applied."),
+      ],
+    });
+    renderChat();
+    const cards = await screen.findByRole("list", { name: "Proposed changes" });
+    expect(within(cards).getByText(rest.summary)).toBeTruthy();
+    expect(within(cards).getByText(exam.summary)).toBeTruthy();
+    expect(
+      within(cards).getAllByRole("button", { name: "Apply" }),
+    ).toHaveLength(2);
+    const log = screen.getByText("Action log (4)").closest("details");
+    for (const label of [
+      "Proposed a rest change",
+      "Proposed marking an exam",
+      "Rest change",
+      "Exam marking",
+    ]) {
+      expect(log.textContent).toContain(label);
+    }
+  });
+
   it("groups repeated model failures without naming the model", async () => {
     const failure = {
       turn: "t",
