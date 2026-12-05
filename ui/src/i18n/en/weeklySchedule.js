@@ -54,6 +54,8 @@ export default {
     "This would put assignment steps out of order.",
   "weeklySchedule.move.conflict.deadline":
     "The session would end after its assignment deadline.",
+  "weeklySchedule.move.conflict.pinned":
+    "This move would change a pinned session.",
   "weeklySchedule.move.conflict.effort":
     "Your remaining study time has changed. Replan before moving this session.",
   "weeklySchedule.howDidItGo": "How did it go?",

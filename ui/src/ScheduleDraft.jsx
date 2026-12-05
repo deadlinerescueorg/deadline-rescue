@@ -44,6 +44,8 @@ import {
   startTimer,
 } from "./focusTimer.js";
 import InfeasibleHelp from "./InfeasibleHelp.jsx";
+import PlanPins from "./PlanPins.jsx";
+import { PINS } from "./planPins.js";
 import { t, useI18n } from "./i18n/index.js";
 import {
   awaitingCheckIn,
@@ -191,6 +193,9 @@ export default function ScheduleDraft({
   triageWanted = false,
   onTriage = () => {},
   onOpenRest,
+  onApplyLink,
+  pins = NO_LIST,
+  onPins,
 }) {
   const { t, lang } = useI18n();
   // The parent remounts this component (via its key) when the assistant
@@ -208,6 +213,7 @@ export default function ScheduleDraft({
   const [approvedVersion, setApprovedVersion] = useState(null);
   const [pending, setPending] = useState(null);
   const [error, setError] = useState(null);
+  const [pinConflicts, setPinConflicts] = useState(null);
   const activeRequest = useRef(null);
   const downloadButton = useRef(null);
   const statusLine = useRef(null);
@@ -498,6 +504,12 @@ export default function ScheduleDraft({
         }),
       (preview) => {
         const status = preview?.result?.status;
+        if (preview?.result?.solver_status === "PIN_CONFLICT") {
+          setPinConflicts({
+            pinConflict: true,
+            violations: preview.result.violations,
+          });
+        } else setPinConflicts(null);
         if (
           status !== "feasible" &&
           status !== "optimal" &&
@@ -546,6 +558,7 @@ export default function ScheduleDraft({
   );
 
   function saveMove(preview) {
+    setPinConflicts(null);
     setDraft(preview);
     setError(null);
     setApprovedVersion(null);
@@ -592,6 +605,29 @@ export default function ScheduleDraft({
     showDay(target);
     saveMove(preview);
     mapHeading.current?.focus();
+  }
+
+  function updatePin(block, enabled) {
+    return run(
+      "pin",
+      (signal) =>
+        requestJson(PINS, {
+          ...json(
+            {
+              task_id: block.task_id,
+              start: block.start,
+              enabled,
+              version_id: version,
+            },
+            "PUT",
+          ),
+          signal,
+        }),
+      (result) => {
+        onPins?.(result.pins);
+        setPinConflicts(null);
+      },
+    );
   }
 
   function approve() {
@@ -870,6 +906,15 @@ export default function ScheduleDraft({
       {/* The recap's sentence is written by the server in the chosen language,
           so a language switch loads it afresh. */}
       {plan && <WeeklyRecap key={lang} />}
+      <PlanPins
+        pins={pins ?? NO_LIST}
+        tasks={tasks}
+        timeZone={plan?.timezone ?? timeZone}
+        error={pinConflicts}
+        disabled={locked}
+        onUnpin={(pin) => updatePin(pin, false)}
+        onShow={plan ? (instant) => showDay(instant, true) : undefined}
+      />
       {plan && (
         <>
           <DeadlineMap
@@ -894,6 +939,7 @@ export default function ScheduleDraft({
             onSaved={saveSlot}
             onSaving={setSlotSaving}
             headingRef={mapHeading}
+            onApplyLink={onApplyLink}
           />
           {version && savedSlotVersion === version && (
             <p role="status">{t("deadlineMap.status")}</p>
@@ -914,6 +960,10 @@ export default function ScheduleDraft({
               requestMove={versionPath && !stale ? requestMove : undefined}
               moveDisabled={locked}
               onMoveSaved={saveMove}
+              pins={pins ?? NO_LIST}
+              pinConflicts={pinConflicts}
+              onPin={onPins && !stale ? updatePin : undefined}
+              playheadTasks={!stale ? tasks : undefined}
             />
           </div>
         </>

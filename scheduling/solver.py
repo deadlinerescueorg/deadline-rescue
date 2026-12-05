@@ -328,6 +328,10 @@ def solve_schedule(
             raise ValueError("The time limit must be finite and nonnegative.")
 
     deadline = monotonic() + time_limit_seconds
+    if request.pinned_sessions and (
+        conflicts := validate_schedule(request, request.pinned_sessions, partial=True)
+    ):
+        return SolveResult(SolveStatus.INFEASIBLE, "PIN_CONFLICT", violations=conflicts)
     slots = _slots(request, triage=triage)
     tasks = [task for task in request.tasks if task.required_blocks]
     objective = _Objective.build(request, slots, preferred_sessions, triage=triage)
@@ -362,7 +366,12 @@ def solve_schedule(
                 status = (
                     SolveStatus.OPTIMAL if objective.retaining else SolveStatus.FEASIBLE
                 )
-                return _validated(request, objective, hint, status, _FLOW_STATUS)
+                checked = _validated(request, objective, hint, status, _FLOW_STATUS)
+                if (
+                    not request.pinned_sessions
+                    or checked.status != SolveStatus.INVALID_PLAN
+                ):
+                    return checked
     if triage:
         # The relabelled flow hint can be beaten by a greedy one when
         # prerequisites bind; every triage candidate is a plan, so keep the
@@ -1641,6 +1650,12 @@ def _encode(
         in_slot = [row[index] for row in encoding.choices.values() if index < len(row)]
         if len(in_slot) > 1:
             model.add_at_most_one(in_slot)
+    if request.pinned_sessions:
+        indices = {start: index for index, start in enumerate(slots.starts)}
+        for pin in request.pinned_sessions:
+            row = encoding.choices.get(pin.task_id, [])
+            slot = indices.get(pin.start, len(slots.starts))
+            model.add(row[slot] == 1 if slot < len(row) else False)
     _add_prerequisites(encoding, request)
     _add_daily_limits(encoding, request)
     retained = [

@@ -51,6 +51,7 @@ class ViolationCode(StrEnum):
     PREREQUISITE = "prerequisite"
     DEADLINE = "deadline"
     EFFORT = "effort"
+    PINNED = "pinned"
 
 
 @dataclass(frozen=True)
@@ -203,6 +204,11 @@ def validate_schedule(
         last_end = session.end if last_end is None else max(last_end, session.end)
         issues.extend(_session_violations(request, session, tasks.get(session.task_id)))
 
+    missing_pins = set(request.pinned_sessions) - set(normalized)
+    issues.extend(
+        Violation(ViolationCode.PINNED, task_id)
+        for task_id in sorted({pin.task_id for pin in missing_pins})
+    )
     blocks = _planned_blocks(normalized)
     paced = request.head_start_targets()
     issues.extend(

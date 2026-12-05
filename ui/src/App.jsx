@@ -73,7 +73,7 @@ import SettingsDrawer from "./SettingsDrawer.jsx";
 import StudyLimits from "./StudyLimits.jsx";
 import { deviceTimeZone, formatInstant, localToday } from "./time.js";
 
-const EMPTY_WORKSPACE = { tasks: [], busy: [], plans: [] };
+const EMPTY_WORKSPACE = { tasks: [], busy: [], plans: [], pins: [] };
 const NO_FEEDBACK = { section: "", status: "", error: "" };
 const NO_PLAN = { phase: "none", sessions: [], excluded: 0 };
 /** Catalog keys of the three steps, in order. */
@@ -86,6 +86,7 @@ function workspaceShape(data) {
     tasks: Array.isArray(data?.tasks) ? data.tasks : [],
     busy: Array.isArray(data?.busy) ? data.busy : [],
     plans: Array.isArray(data?.plans) ? data.plans : [],
+    pins: Array.isArray(data?.pins) ? data.pins : [],
   };
 }
 
@@ -660,6 +661,26 @@ export default function App() {
       },
       () => document.getElementById(`task-${task.id}-priority`),
     );
+  }
+
+  function applyStepLink(earlier, later) {
+    return run("step-link", async () => {
+      await api(
+        `/tasks/${encodeURIComponent(later.id)}`,
+        json(
+          {
+            prerequisites: [
+              ...new Set([...(later.prerequisites ?? []), earlier.id]),
+            ],
+            revision: later.revision,
+          },
+          "PATCH",
+        ),
+      );
+      await refresh();
+      setReplanWanted(true);
+      return t("weekControls.linkSaved");
+    });
   }
 
   /** Mark a task as an exam or quiz (or back to an assignment). */
@@ -1238,6 +1259,7 @@ export default function App() {
                       <SectionStatus section="review" feedback={feedback} />
                     )}
                     {planNotice && <p className="attention">{planNotice}</p>}
+                    <SectionStatus section="step-link" feedback={feedback} />
                     <ScheduleDraft
                       key={`${generation}:${workspaceRevision}:${start}:${tz}:${incomingDraftVersion}`}
                       startDate={start}
@@ -1268,6 +1290,11 @@ export default function App() {
                       checkIns={checkIns}
                       onCheckedIn={recordCheckIn}
                       onOpenRest={openRestSettings}
+                      onApplyLink={applyStepLink}
+                      pins={saved.pins}
+                      onPins={(pins) =>
+                        setSaved((current) => ({ ...current, pins }))
+                      }
                     />
                   </section>
                 </ErrorBoundary>

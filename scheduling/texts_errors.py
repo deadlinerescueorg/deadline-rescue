@@ -29,6 +29,10 @@ _EN: Final[dict[str, str]] = {
         "This session has started or is unavailable. "
         "Replan to move your remaining work."
     ),
+    "pins_changed": ("Pins changed. Replan or unpin the sessions before approval."),
+    "pin_conflict": "Some pinned times no longer fit. Review your pinned sessions.",
+    "link_cycle": ("That order would create a loop between assignment steps."),
+    "link_limit": ("This assignment already has the maximum number of earlier steps."),
     "move_same_time": "Choose a different start time.",
     "slot_unavailable": "That slot is no longer available. Find new times.",
     "recovery_unavailable": "Choose a missed session from your latest approved plan.",
@@ -80,6 +84,13 @@ _ES: Final[dict[str, str]] = {
         "Esta sesión ya empezó o no está disponible. Vuelve a planificar para "
         "mover el trabajo pendiente."
     ),
+    "pins_changed": (
+        "Las sesiones fijadas cambiaron. Vuelve a planificar o quita las fijaciones "
+        "antes de aprobar."
+    ),
+    "pin_conflict": "Algunos horarios fijados ya no encajan. Revisa esas sesiones.",
+    "link_cycle": ("Ese orden crearía un ciclo entre los pasos."),
+    "link_limit": ("Esta tarea ya tiene el máximo de pasos previos."),
     "move_same_time": "Elige otra hora de inicio.",
     "slot_unavailable": "Ese horario ya no está disponible. Busca otros horarios.",
     "recovery_unavailable": "Elige una sesión perdida del último plan aprobado.",

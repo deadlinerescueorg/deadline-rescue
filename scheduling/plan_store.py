@@ -72,6 +72,13 @@ CREATE TABLE IF NOT EXISTS workspace_reminders (
     minutes INTEGER NOT NULL,
     revision INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS workspace_pins (
+    owner TEXT NOT NULL,
+    task TEXT NOT NULL,
+    start TEXT NOT NULL,
+    end TEXT NOT NULL,
+    PRIMARY KEY (owner, task, start)
+);
 CREATE TABLE IF NOT EXISTS workspace_language (
     owner TEXT PRIMARY KEY,
     language TEXT NOT NULL
@@ -97,6 +104,10 @@ class PaceTask:
 
 class StaleConstraintsError(Exception):
     """The limits changed after the revision the caller saw (another tab saved)."""
+
+
+class StalePinsError(Exception):
+    """The draft does not include the workspace's current pinned times."""
 
 
 class StaleReminderError(Exception):
@@ -258,6 +269,9 @@ class PlanStore:
                 raise LookupError("The requested plan version is unavailable.")
             if validate_schedule(plan.request, plan.sessions, partial=plan.triage):
                 raise ValueError("The requested plan failed independent validation.")
+            required = plan.request.with_pins(_read_pins(database, owner, approved_at))
+            if not set(required.pinned_sessions).issubset(plan.sessions):
+                raise StalePinsError
             latest = database.execute(
                 "SELECT version_id FROM plan_versions"
                 " WHERE owner = ? AND approved_at IS NOT NULL"
@@ -277,6 +291,37 @@ class PlanStore:
             )
             return replace(plan, approved_at=stamp)
 
+    def pins(self, owner: str, now: datetime) -> tuple[Session, ...]:
+        """Return workspace pins with at least some time still ahead."""
+        with self._database() as database:
+            return _read_pins(database, owner, as_utc(now))
+
+    def set_pin(
+        self, owner: str, pin: Session, now: datetime, *, enabled: bool
+    ) -> tuple[Session, ...]:
+        """Set one exact pin or remove it, and return the new set atomically."""
+        now = as_utc(now)
+        with self._database() as database:
+            database.execute("BEGIN IMMEDIATE")
+            database.execute(
+                "DELETE FROM workspace_pins WHERE owner = ? AND end <= ?",
+                (owner, now.isoformat()),
+            )
+            if enabled:
+                database.execute(
+                    "INSERT INTO workspace_pins (owner, task, start, end)"
+                    " VALUES (?, ?, ?, ?) ON CONFLICT(owner, task, start)"
+                    " DO UPDATE SET end = excluded.end",
+                    (owner, pin.task_id, pin.start.isoformat(), pin.end.isoformat()),
+                )
+            else:
+                database.execute(
+                    "DELETE FROM workspace_pins"
+                    " WHERE owner = ? AND task = ? AND start = ?",
+                    (owner, pin.task_id, pin.start.isoformat()),
+                )
+            return _read_pins(database, owner, as_utc(now))
+
     def delete_owner(self, owner: str) -> None:
         """Delete every version, approval, declared limit and feed of ``owner``."""
         with self._database() as database:
@@ -291,6 +336,7 @@ class PlanStore:
                 "DELETE FROM workspace_reminders WHERE owner = ?", (owner,)
             )
             database.execute("DELETE FROM workspace_language WHERE owner = ?", (owner,))
+            database.execute("DELETE FROM workspace_pins WHERE owner = ?", (owner,))
             database.execute("DELETE FROM pace_tasks WHERE owner = ?", (owner,))
 
     def sync_pace(self, owner: str, tasks: Iterable[PaceTask]) -> None:
@@ -656,6 +702,20 @@ class PlanStore:
         return self.update_constraints(
             owner, lambda _: constraints, expected_revision=expected_revision
         )[0]
+
+
+def _read_pins(
+    database: sqlite3.Connection, owner: str, now: datetime
+) -> tuple[Session, ...]:
+    rows = database.execute(
+        "SELECT task, start, end FROM workspace_pins"
+        " WHERE owner = ? AND end > ? ORDER BY start, task",
+        (owner, now.isoformat()),
+    )
+    return tuple(
+        Session(task, datetime.fromisoformat(start), datetime.fromisoformat(end))
+        for task, start, end in rows
+    )
 
 
 def _migrate(database: sqlite3.Connection) -> None:

@@ -45,6 +45,7 @@ from pydantic import (
     model_validator,
 )
 
+from intake import stages
 from intake.api import (
     MAX_TASKS,
     BodyLimitRoute,
@@ -129,6 +130,7 @@ from .plan_store import (
     MAX_UNAPPROVED_DRAFTS,
     PlanStore,
     StaleConstraintsError,
+    StalePinsError,
     StaleReminderError,
     UnreadableVersionError,
 )
@@ -451,9 +453,10 @@ def workspace_request(
     owner: str, body: PreviewRequest, now: datetime, store: PlanStore
 ) -> IntakeScheduleRequest:
     """Build the request a new draft would use from the owner's current inputs."""
-    return _adapt_workspace(
+    adapted = _adapt_workspace(
         planning_inputs(owner), body, now, store.constraints(owner), logged_work(owner)
     )
+    return replace(adapted, request=adapted.request.with_pins(store.pins(owner, now)))
 
 
 def _adapt_workspace(
@@ -508,6 +511,7 @@ class SolvedInputs:
 
     inputs: PlanningInputs
     constraints: StudentConstraints | None
+    pins: tuple[Session, ...] = ()
 
     @property
     def revision(self) -> str:
@@ -584,7 +588,10 @@ def _at_risk(request: ScheduleRequest, result: SolveResult) -> tuple[str, ...]:
     best plan anyway" would report. Empty when the request is not infeasible
     or triage cannot give an answer.
     """
-    if result.status != SolveStatus.INFEASIBLE:
+    if (
+        result.status != SolveStatus.INFEASIBLE
+        or result.solver_status == "PIN_CONFLICT"
+    ):
         return ()
     try:
         triage = triage_result(request)
@@ -616,6 +623,8 @@ def _explanation(
     waiting = [task_id for task_id, _ in adapted.waiting]
     status = result.status
     sessions = result.sessions
+    if result.solver_status == "PIN_CONFLICT":
+        return SCHEDULING_ERRORS.text(lang, "pin_conflict")
     if status == SolveStatus.INFEASIBLE:
         return explain_infeasible(request, titles, lang=lang)
     if status in (SolveStatus.FEASIBLE, SolveStatus.OPTIMAL, SolveStatus.TRIAGE):
@@ -730,6 +739,9 @@ def draft_schedule(body: PreviewRequest, ctx: PlanningContext) -> Draft:
     inputs = planning_inputs(owner)
     constraints = store.constraints(owner)
     adapted = _adapt_workspace(inputs, body, ctx.now, constraints, logged_work(owner))
+    adapted = replace(
+        adapted, request=adapted.request.with_pins(store.pins(owner, ctx.now))
+    )
     result = (
         solve_schedule(adapted.request, triage=True)
         if body.triage
@@ -764,7 +776,9 @@ def replan_request(
     input.
     """
     previous = _owned_version(owner, version_id, store)
-    solved = SolvedInputs(planning_inputs(owner), store.constraints(owner))
+    solved = SolvedInputs(
+        planning_inputs(owner), store.constraints(owner), store.pins(owner, now)
+    )
     return replan_from(owner, previous, solved, body, now)
 
 
@@ -802,7 +816,9 @@ def replan_from(
         )
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
-    return ReplanInputs(previous, replace(adapted, request=request), solved)
+    return ReplanInputs(
+        previous, replace(adapted, request=request.with_pins(solved.pins)), solved
+    )
 
 
 @router.post("/versions/{version_id}/replan")
@@ -825,6 +841,59 @@ def draft_replan(version_id: str, body: PreviewRequest, ctx: PlanningContext) ->
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     return _draft_response(plan.adapted, plan.solved, ctx, outcome)
+
+
+class PinUpdate(BaseModel):
+    """Pin a stored session, or release a previously pinned time."""
+
+    model_config = ConfigDict(extra="forbid")
+    task_id: Short
+    start: AwareDatetime
+    enabled: bool
+    version_id: Short | None = None
+
+
+@dataclass(frozen=True)
+class PinList:
+    """The workspace's future pins."""
+
+    pins: tuple[Session, ...]
+
+
+@router.get("/pins")
+def get_pins(ctx: Planning) -> PinList:
+    """Read pins even when no plan is visible."""
+    return PinList(ctx.store.pins(ctx.owner, ctx.now))
+
+
+@router.put("/pins")
+def set_pin(body: PinUpdate, ctx: Planning) -> PinList:
+    """Pin an exact future study block from an owned version, or unpin it."""
+    try:
+        start = as_utc(body.start)
+    except (OverflowError, ValueError) as error:
+        raise LocalizedHTTPException(
+            422, SCHEDULING_ERRORS, "bad_session_start"
+        ) from error
+    pin = Session(body.task_id, start, start)
+    if body.enabled:
+        if body.version_id is None or start < ctx.now:
+            raise LocalizedHTTPException(
+                409, SCHEDULING_ERRORS, "move_source_unavailable"
+            )
+        plan = current_version(ctx.owner, body.version_id, ctx.store)
+        stored = next(
+            (
+                session
+                for session in session_blocks(plan.sessions)
+                if session.task_id == body.task_id and session.start == start
+            ),
+            None,
+        )
+        if stored is None:
+            raise LocalizedHTTPException(422, SCHEDULING_ERRORS, "session_not_in_plan")
+        pin = stored
+    return PinList(ctx.store.set_pin(ctx.owner, pin, ctx.now, enabled=body.enabled))
 
 
 class MoveRequest(BaseModel):
@@ -871,7 +940,11 @@ def move_session(version_id: str, body: MoveRequest, ctx: Planning) -> MovePrevi
         timezone=previous.request.timezone,
         allow_rest_once=previous.request.rest_allowed_once,
     )
-    solved = SolvedInputs(planning_inputs(ctx.owner), ctx.store.constraints(ctx.owner))
+    solved = SolvedInputs(
+        planning_inputs(ctx.owner),
+        ctx.store.constraints(ctx.owner),
+        ctx.store.pins(ctx.owner, ctx.now),
+    )
     plan = replan_from(ctx.owner, previous, solved, anchor, ctx.now)
     request = plan.adapted.request
     if (
@@ -981,7 +1054,11 @@ def choose_slot(
         timezone=previous.request.timezone,
         allow_rest_once=previous.request.rest_allowed_once,
     )
-    solved = SolvedInputs(planning_inputs(ctx.owner), ctx.store.constraints(ctx.owner))
+    solved = SolvedInputs(
+        planning_inputs(ctx.owner),
+        ctx.store.constraints(ctx.owner),
+        ctx.store.pins(ctx.owner, ctx.now),
+    )
     plan = replan_from(ctx.owner, previous, solved, anchor, ctx.now)
     request = plan.adapted.request
     with _what_if_slot(ctx.owner):
@@ -1282,7 +1359,9 @@ def what_if(body: WhatIfRequest, ctx: Planning) -> WhatIfPreview:
     window = PreviewRequest(start_date=body.start_date, timezone=body.timezone)
     owner, store, now = ctx.owner, ctx.store, ctx.now
     with _what_if_slot(owner):
-        proposed = _proposed_inputs(body, owner, store)
+        proposed = replace(
+            _proposed_inputs(body, owner, store), pins=store.pins(owner, now)
+        )
         baseline = store.latest_approved(owner)
         if baseline is None:
             adapted = _adapt_workspace(
@@ -1292,6 +1371,7 @@ def what_if(body: WhatIfRequest, ctx: Planning) -> WhatIfPreview:
                 proposed.constraints,
                 logged_work(owner),
             )
+            adapted = replace(adapted, request=adapted.request.with_pins(proposed.pins))
             previous: Sequence[Session] = ()
         else:
             plan = replan_from(owner, baseline, proposed, window, now)
@@ -1351,6 +1431,53 @@ def _what_if_response(
     )
 
 
+class LinkPreviewRequest(BaseModel):
+    """Try adding one prerequisite link to the displayed plan."""
+
+    model_config = ConfigDict(extra="forbid")
+    earlier: UUID
+    later: UUID
+
+
+@router.post("/versions/{version_id}/preview-link")
+def preview_link(
+    version_id: str, body: LinkPreviewRequest, ctx: Planning
+) -> WhatIfPreview:
+    """Preview a new order with current inputs and pins, without saving it."""
+    with _what_if_slot(ctx.owner):
+        previous = _owned_version(ctx.owner, version_id, ctx.store)
+        inputs = planning_inputs(ctx.owner)
+        earlier, later = str(body.earlier), str(body.later)
+        graph = {task["id"]: set(task["prerequisites"]) for task in inputs["tasks"]}
+        if earlier not in graph or later not in graph:
+            raise LocalizedHTTPException(404, SCHEDULING_ERRORS, "task_not_found")
+        graph[later].add(earlier)
+        try:
+            stages.check_graph(graph, graph.keys())
+        except stages.LinkError as error:
+            raise LocalizedHTTPException(
+                422, SCHEDULING_ERRORS, "link_cycle"
+            ) from error
+        if len(graph[later]) > stages.MAX_PREREQUISITES:
+            raise LocalizedHTTPException(422, SCHEDULING_ERRORS, "link_limit")
+        inputs["tasks"] = [
+            {**task, "prerequisites": sorted(graph[later])}
+            if task["id"] == later
+            else task
+            for task in inputs["tasks"]
+        ]
+        window = PreviewRequest(
+            start_date=previous.request.start_date,
+            timezone=previous.request.timezone,
+        )
+        solved = SolvedInputs(
+            inputs, ctx.store.constraints(ctx.owner), ctx.store.pins(ctx.owner, ctx.now)
+        )
+        plan = replan_from(ctx.owner, previous, solved, window, ctx.now)
+        outcome = _solve_what_if(plan.adapted.request, previous.sessions)
+        return _what_if_response(plan.adapted, inputs, outcome, previous, ctx.lang)
+
+
 @router.post("/versions/{version_id}/approve")
 def approve_version(
     version_id: str, owner: Owner, now: PlanningTime, store: PlanStorage
@@ -1365,6 +1492,8 @@ def approve_version(
         approved = store.approve(owner, version_id, now)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+    except StalePinsError as error:
+        raise LocalizedHTTPException(409, SCHEDULING_ERRORS, "pins_changed") from error
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     # A successful approval returns the stored or newly recorded timestamp.
@@ -2047,10 +2176,16 @@ def finish_early(
 app.include_router(intake_hooks)
 
 
+class SchedulingWorkspace(PlanningInputs):
+    """Workspace data with scheduling-side session pins."""
+
+    pins: tuple[Session, ...]
+
+
 @app.get("/api/intake/workspace")
 def combined_workspace(
-    owner: Owner, store: PlanStorage, lang: RequestLanguage
-) -> PlanningInputs:
+    owner: Owner, store: PlanStorage, lang: RequestLanguage, now: PlanningTime
+) -> SchedulingWorkspace:
     """Show scheduling snapshots alongside any pre-integration intake history."""
     inputs = planning_inputs(owner)
     # Remember first estimates before the student can edit them.
@@ -2061,7 +2196,7 @@ def combined_workspace(
         key=lambda p: datetime.fromisoformat(p["recorded"]),
         reverse=True,
     )
-    return inputs
+    return {**inputs, "pins": store.pins(owner, now)}
 
 
 def delete_workspace_data(owner: str, store: PlanStore) -> None:

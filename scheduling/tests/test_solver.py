@@ -88,6 +88,18 @@ class SolverTests(unittest.TestCase):
         self.assertEqual(validate_schedule(self.request, result.sessions), ())
         self.assertEqual(solve_schedule(self.request), result)
 
+    def test_future_pin_overrules_the_earliest_slot_in_draft_and_triage(self) -> None:
+        """Both solver paths treat an exact pin as a required assignment."""
+        request = replace(self.request, tasks=(Task("lab", instant(16), 30),))
+        pin = Session("lab", instant(15, 30), instant(16))
+        self.assertNotIn(pin, solve_schedule(request).sessions)
+        for triage in (False, True):
+            with self.subTest(triage=triage):
+                pinned = request.with_pins((pin,))
+                solved = solve_schedule(pinned, triage=triage)
+                self.assertEqual(solved.sessions, (pin,))
+                self.assertEqual(validate_schedule(pinned, solved.sessions), ())
+
     def test_infeasible_when_tasks_compete_for_the_same_blocks(self) -> None:
         """Reject a workload that fits each task individually and exceeds capacity."""
         request = replace(
