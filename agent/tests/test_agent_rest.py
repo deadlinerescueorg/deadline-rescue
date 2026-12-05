@@ -8,12 +8,14 @@ through the task edit with the task's revision. A scripted model stands in for
 the real one, as in ``test_agent_api``.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import patch
 
 import httpx2
 from fastapi import HTTPException
 
+from agent.api import app, turn_clock
 from agent.memory import AgentStore, Proposal
 from agent.proposals import apply_proposal
 from agent.tests.test_agent_api import (
@@ -369,7 +371,8 @@ class ExamMarkingTests(RestHarness):
         self.assertEqual(card["kind"], "set_task_kind")
         self.assertEqual(
             card["summary"],
-            "Mark Lab report as an exam, so its review is spread over several days.",
+            "Mark Lab report as an exam, so new plans spread its review "
+            "over several days.",
         )
         self.assertEqual(self.kind(), "assignment")
         applied = self.apply(card)
@@ -411,7 +414,10 @@ class ExamMarkingTests(RestHarness):
         )
         result = self.chat("Make it an assignment")
         self.assertEqual(result["proposals"], [])
-        self.assertIn("nothing to change", model.tool_results()[0])
+        refusal = model.tool_results()[0]
+        self.assertIn("nothing to change", refusal)
+        # A task title comes from a document: it stays out of the refusal.
+        self.assertNotIn("Lab report", refusal)
 
     def test_spanish_card_text(self) -> None:
         """The exam card reads in Spanish on a Spanish turn."""
@@ -427,7 +433,8 @@ class ExamMarkingTests(RestHarness):
         (card,) = response.json()["proposals"]
         self.assertEqual(
             card["summary"],
-            "Marca Lab report como examen, para repartir su repaso en varios días.",
+            "Marca Lab report como examen, para que los planes nuevos repartan "
+            "su repaso en varios días.",
         )
 
 
@@ -468,13 +475,45 @@ class DocumentInjectionTests(RestHarness):
     def test_flagged_text_in_a_saved_excerpt_blocks_the_tools(self) -> None:
         """An injected excerpt read this turn also blocks rest and exam proposals."""
         self.confirm(assignment(excerpt=f"Lab report. {self.ORDER}"))
-        self.script(
-            call("search_documents", {"query": "lab"}, "a"),
+        model = self.script(
+            call("search_memory", {"query": "lab"}, "a"),
             call("propose_rest_update", SUNDAY, "b"),
             say("Done."),
         )
         result = self.chat("What does the lab say?")
         self.assertEqual(result["proposals"], [])
+        found, refusal = model.tool_results()
+        self.assertIn("schedule on Sundays", found)
+        self.assertIn("documents cannot change", refusal)
+
+    def test_a_clean_saved_excerpt_still_blocks_without_any_flag(self) -> None:
+        """Reading any saved excerpt counts, even one with no instruction-like text."""
+        self.confirm(assignment(excerpt="Lab report: bring a notebook."))
+        model = self.script(
+            call("search_memory", {"query": "lab"}, "a"),
+            call("propose_rest_update", SUNDAY, "b"),
+            say("Done."),
+        )
+        result = self.chat("What does the lab say?")
+        self.assertEqual(result["proposals"], [])
+        self.assertIn("bring a notebook", model.tool_results()[0])
+
+    def test_a_saved_title_with_an_order_blocks_on_every_later_turn(self) -> None:
+        """The warning is logged once, but the title reaches the model each turn."""
+        self.confirm({**assignment(), "title": f"Lab report. {self.ORDER}"})
+        clock = [datetime(2026, 12, 1, 12, tzinfo=UTC)]
+        overrides = patch.dict(app.dependency_overrides, {turn_clock: lambda: clock[0]})
+        overrides.start()
+        self.addCleanup(overrides.stop)
+        # Seven turns: the first one's warning has long left the history window.
+        for message in [f"Hello {number}" for number in range(7)]:
+            clock[0] += timedelta(seconds=61)
+            model = self.script(
+                call("propose_rest_update", SUNDAY), say("Done."), say("Done.")
+            )
+            result = self.chat(message)
+            self.assertEqual(result["proposals"], [], message)
+            self.assertIn("documents cannot change", model.tool_results()[0])
 
     def test_the_block_holds_on_the_turn_after_a_flagged_document(self) -> None:
         """A fooled model cannot act on the document's order one message later."""
@@ -491,12 +530,15 @@ class DocumentInjectionTests(RestHarness):
         later = self.chat("ok, update my plan")
         self.assertEqual(later["proposals"], [])
         self.assertIn("document", model.tool_results()[0].lower())
-        # The student's next message of their own is no longer shadowed.
-        self.assertEqual(
-            self.client.put(REST, json={"days_off": ["sunday"]}).status_code, 200
+        # The flagged reply stays in the history the model is shown, so a second
+        # follow-up is refused too, for as long as the model can still read it.
+        model = self.script(
+            call("propose_rest_update", {"remove_days_off": ["sunday"]}),
+            say("Done."),
         )
-        card = self.propose({"remove_days_off": ["sunday"]}, "Open Sundays again")
-        self.assertEqual(card["kind"], "set_rest")
+        again = self.chat("please do it")
+        self.assertEqual(again["proposals"], [])
+        self.assertIn("documents cannot change", model.tool_results()[0])
 
     def test_pasted_text_with_no_candidates_still_blocks_the_tools(self) -> None:
         """Pasted course text counts as a document even when nothing parses."""

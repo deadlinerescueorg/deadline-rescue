@@ -19,6 +19,10 @@ import json
 import re
 
 MAX_MESSAGE_CHARS = 4_000
+# Earlier chat messages replayed to the model each turn (``agent.loop``); the
+# rest and exam tools look at the same window when deciding whether a document
+# could still be steering the conversation (``agent.tools``).
+HISTORY_MESSAGES = 10
 MAX_TOOL_RESULT_CHARS = 12_000
 FENCE_OPEN = "<untrusted_data"
 FENCE_CLOSE = "</untrusted_data>"

@@ -29,7 +29,7 @@ _EN: Final[dict[str, str]] = {
     "effect_day_one": "Your plan will move {day}'s 1 session.",
     "effect_day_many": "Your plan will move {day}'s {count} sessions.",
     "exam_mark": (
-        "Mark {title} as an exam, so its review is spread over several days."
+        "Mark {title} as an exam, so new plans spread its review over several days."
     ),
     "exam_unmark": "Mark {title} as an ordinary assignment, not an exam.",
     "rest_changed": (
@@ -55,7 +55,10 @@ _ES: Final[dict[str, str]] = {
     "effect_many": "Tu plan moverá {count} sesiones.",
     "effect_day_one": "Tu plan moverá la sesión del {day}.",
     "effect_day_many": "Tu plan moverá las {count} sesiones del {day}.",
-    "exam_mark": ("Marca {title} como examen, para repartir su repaso en varios días."),
+    "exam_mark": (
+        "Marca {title} como examen, para que los planes nuevos repartan su "
+        "repaso en varios días."
+    ),
     "exam_unmark": "Marca {title} como tarea normal, no como examen.",
     "rest_changed": (
         "Tus reglas de descanso cambiaron desde la última vez que las viste. "
