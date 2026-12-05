@@ -90,7 +90,7 @@ _ES: Final[dict[str, str]] = {
     ),
     "pin_conflict": "Algunos horarios fijados ya no encajan. Revisa esas sesiones.",
     "link_cycle": ("Ese orden crearía un ciclo entre los pasos."),
-    "link_limit": ("Esta tarea ya tiene el máximo de pasos previos."),
+    "link_limit": ("Esta tarea ya tiene el máximo de pasos anteriores."),
     "move_same_time": "Elige otra hora de inicio.",
     "slot_unavailable": "Ese horario ya no está disponible. Busca otros horarios.",
     "recovery_unavailable": "Elige una sesión perdida del último plan aprobado.",
