@@ -1035,6 +1035,49 @@ summary {
   margin: 0.35rem 0;
 }
 
+/* "Jump to" list under the Settings title: quiet pills, wrapping. */
+.jump-to {
+  margin: 0 0 1rem;
+}
+
+.jump-to .hint {
+  display: block;
+  margin: 0 0 0.35rem;
+}
+
+.jump-to ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.jump-to a {
+  display: inline-block;
+  padding: 0.25rem 0.7rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.jump-to a:hover {
+  background: var(--lichen);
+}
+
+/* Landing on a card leaves it clear of the sticky Settings title. */
+.drawer > .panel {
+  scroll-margin-top: 4.5rem;
+}
+
+/* One rhythm for every card title: a little air before the first line. */
+.drawer .panel > h2 {
+  margin-bottom: 0.4rem;
+}
+
 .blocked {
   border: 1px solid var(--line);
   border-radius: var(--radius-small);
@@ -1104,6 +1147,8 @@ summary {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
+  /* Chips sit tight in their row; the global label margin made them float. */
+  margin: 0;
   padding: 0.3rem 0.65rem;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
