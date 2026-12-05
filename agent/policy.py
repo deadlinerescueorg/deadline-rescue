@@ -38,6 +38,7 @@ test on 4,000-character hostile input.
 import json
 import re
 import unicodedata
+from collections.abc import Sequence
 from typing import Final
 
 from intake.api import document_pieces
@@ -307,8 +308,11 @@ _REQUEST = re.compile(
 )
 # "I want to know ...", "tell me ...": a question even without a question mark.
 _KNOW = re.compile(
-    r"\b(?:know|wonder|tell me|let me know|find out|confirm|"
-    r"check (?:if|whether|what|how)|dime|quiero saber|me pregunto)\b"
+    r"\b(?:i(?: want| need| would like|'d like) to (?:know|find out|confirm)|"
+    r"i wonder|tell me|let me know|find out (?:if|whether|what|how)|"
+    r"(?:do|could|can|would) you (?:know|tell|check|confirm)\b[^.?!\n]{0,15}"
+    r"\b(?:if|whether|what|how|me)|check (?:if|whether|what|how)|"
+    r"dime|quiero saber|me pregunto)\b"
 )
 _FOLLOW_UP = re.compile(
     r"^[^a-z0-9]*(?:and|also|ok and|what about|how about|and what about|and for|"
@@ -402,13 +406,31 @@ def is_follow_up(message: str) -> bool:
     """Report whether ``message`` is a short follow-up such as "and extensions?".
 
     A follow-up names no topic of its own, so the turn loop judges it by the
-    previous student message instead.
+    previous student message instead. It must be a question: "Also, move my
+    lab to Friday" is a new planning request, not an elliptical question.
     """
     folded = fold(message)
     return (
-        len(_WORD.findall(folded)) <= FOLLOW_UP_WORDS
+        folded.endswith("?")
+        and len(_WORD.findall(folded)) <= FOLLOW_UP_WORDS
         and _FOLLOW_UP.search(folded) is not None
     )
+
+
+def inherited_question(earlier: Sequence[str]) -> str | None:
+    """Return the policy question a chain of short follow-ups leans on.
+
+    ``earlier`` is the student's previous messages, oldest first. Walking back
+    from the newest, follow-ups ("and for labs?") are skipped until a policy
+    question is found (returned) or any other message ends the chain (None),
+    so "late policy?", "and extensions?", "and for labs?" stay grounded.
+    """
+    for message in reversed(earlier):
+        if is_policy_question(message):
+            return message
+        if not is_follow_up(message):
+            return None
+    return None
 
 
 def has_saved_documents(ctx: ToolContext) -> bool:
@@ -416,15 +438,28 @@ def has_saved_documents(ctx: ToolContext) -> bool:
     return bool(document_pieces(ctx.owner))
 
 
-def search_for(ctx: ToolContext, message: str) -> ToolOutcome:
+def _visible(text: str) -> str:
+    """Drop invisible format characters (soft hyphens, zero-width spaces).
+
+    The search tokenizer would split a word at one, so a question that the
+    classifier recognised would find nothing.
+    """
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
+def search_for(ctx: ToolContext, message: str, context: str = "") -> ToolOutcome:
     """Run ``search_documents`` on the student's question, as the server.
 
     The query is the sentences that asked the policy question (so pasted text
     before them is not searched for), or the start of the message when only a
-    follow-up carried the policy flag. The call goes through
-    :func:`agent.tools.run_tool`, so it validates, sets the turn's passages and
-    flags untrusted text exactly as a model-made call.
+    follow-up carried the policy flag. For a follow-up, ``context`` is the
+    policy question it leans on, whose words (such as the course) are searched
+    for too. The call goes through :func:`agent.tools.run_tool`, so it
+    validates, sets the turn's passages and flags untrusted text exactly as a
+    model-made call.
     """
     asked = " ".join(policy_sentences(message)) or message
-    query = _SPACES.sub(" ", asked).strip()[:MAX_QUERY_CHARS]
+    if context:
+        asked = f"{asked} {' '.join(policy_sentences(context))}"
+    query = _SPACES.sub(" ", _visible(asked)).strip()[:MAX_QUERY_CHARS]
     return run_tool(ctx, "search_documents", json.dumps({"query": query}))

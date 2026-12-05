@@ -55,6 +55,7 @@ from .memory import ActionEntry, ActionKind, ActionStatus, ChatMessage, Proposal
 from .messages import Lang, choose_language, model_error, text
 from .policy import (
     has_saved_documents,
+    inherited_question,
     is_follow_up,
     is_policy_question,
     search_for,
@@ -159,6 +160,8 @@ class _Turn:
         self.policy = False
         # The student's message, which the forced search takes as its query.
         self.message = ""
+        # For a follow-up, the earlier policy question it leans on.
+        self.policy_context = ""
         # The server runs the search for a policy turn at most once.
         self.search_forced = False
         # Index of the model step now running, for the steps still left.
@@ -167,9 +170,18 @@ class _Turn:
         self._has_documents: bool | None = None
 
     def has_documents(self) -> bool:
-        """Report whether the student has saved documents (read once per turn)."""
+        """Report whether the student has saved documents (read once per turn).
+
+        If the read fails, say yes: the search that follows reports the failure
+        through the tool path, and a student with documents must not be told
+        to upload them because the database hiccuped.
+        """
         if self._has_documents is None:
-            self._has_documents = has_saved_documents(self.ctx)
+            try:
+                self._has_documents = has_saved_documents(self.ctx)
+            except Exception:
+                logger.exception("Could not check for saved documents")
+                self._has_documents = True
         return self._has_documents
 
     def out_of_time(self, reserve: float = 0.0) -> bool:
@@ -533,9 +545,14 @@ def run_turn(
         messages = _context_messages(ctx, message)
         if not turn.policy and is_follow_up(message):
             # "And what about extensions?" asks about the same thing as the
-            # student's previous message, read before this one is stored.
-            earlier = [m for m in ctx.memory.messages(ctx.owner, 4) if m.role == "user"]
-            turn.policy = bool(earlier) and is_policy_question(earlier[-1].content)
+            # student's earlier messages (read before this one is stored).
+            earlier = [
+                m.content
+                for m in ctx.memory.messages(ctx.owner, HISTORY_MESSAGES)
+                if m.role == "user"
+            ]
+            turn.policy_context = inherited_question(earlier) or ""
+            turn.policy = bool(turn.policy_context)
     except Exception:
         logger.exception("Could not retrieve agent memory")
         ctx.memory.add_message(ctx.owner, ctx.turn, "user", message, ctx.now)
@@ -768,6 +785,16 @@ def _clarify(
         question = neutralise_quotes(question, ctx.citations, _lang(turn))
         return _finish(turn, "clarification", question)
     ctx.clarification = None
+    # The question is not shown, so the model must not be told it will be.
+    for at in range(len(messages) - 1, -1, -1):
+        if messages[at].get("tool_call_id") == reply.tool_calls[index].id:
+            messages[at] = {
+                **messages[at],
+                "content": json.dumps(
+                    {"error": "Not shown: course-policy questions are answered first."}
+                ),
+            }
+            break
     # Calls later in this reply never run; answer them so the next request
     # still pairs every tool call with a result.
     not_run = json.dumps(
@@ -793,7 +820,7 @@ def _force_search(turn: _Turn, messages: list[Message]) -> TurnResult | None:
         return _timed_out(turn)
     turn.search_forced = True
     turn.tool_calls += 1
-    result = search_for(turn.ctx, turn.message)
+    result = search_for(turn.ctx, turn.message, turn.policy_context)
     turn.log(
         "tool",
         "search_documents",
@@ -801,6 +828,11 @@ def _force_search(turn: _Turn, messages: list[Message]) -> TurnResult | None:
         f"Searched your documents for a policy question: {result.summary}",
     )
     _report_side_effects(turn)
+    # Like a model-made call: the latest result decides whether the tool is
+    # still failing, so an older failed search cannot block a good answer.
+    turn.outstanding.pop("search_documents", None)
+    if not result.ok:
+        turn.outstanding["search_documents"] = result.summary
     if result.ok:
         messages.append(
             {

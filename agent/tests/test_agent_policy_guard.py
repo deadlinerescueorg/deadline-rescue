@@ -238,6 +238,68 @@ class ReviewFindingTests(AgentHarness):
         self.assertEqual(searched(result), ["search_documents"])
         self.assertNotIn("automatically", result["reply"])
 
+    def test_a_second_follow_up_stays_grounded(self) -> None:
+        """A follow-up to a follow-up still leans on the policy turn."""
+        self.seed()
+        self.script(
+            call("search_documents", {"query": "late policy"}),
+            call("cite_quotes", {"quotes": [{"passage": "p1", "quote": GOOD_QUOTE}]}),
+            say("Late work loses 10% a day."),
+        )
+        self.chat(ASK)
+        self.script(say("Extensions are automatic."))
+        self.chat("and what about extensions?")
+        self.script(say("Labs have no penalty."))
+        result = self.chat("and for labs?")
+        self.assertEqual(searched(result), ["search_documents"])
+        self.assertNotIn("no penalty", result["reply"])
+
+    def test_a_new_request_after_a_policy_turn_is_not_a_follow_up(self) -> None:
+        """A new planning request after a policy turn is not searched."""
+        self.seed()
+        self.script(say("Late work loses 10% a day."))
+        self.chat(ASK)
+        self.script(say("Moved."))
+        result = self.chat("Also, move my lab to Friday.")
+        self.assertEqual(result["reply"], "Moved.")
+        self.assertEqual(searched(result), [])
+
+    def test_a_failed_search_by_the_model_does_not_block_the_forced_one(self) -> None:
+        """An invalid ``search_documents`` call is replaced by the server's search."""
+        self.seed()
+        self.script(
+            call("search_documents", {}),
+            say("Late work is free."),
+            call("cite_quotes", {"quotes": [{"passage": "p1", "quote": GOOD_QUOTE}]}),
+            say("Late work loses 10% a day."),
+        )
+        result = self.chat(ASK)
+        self.assertEqual(result["outcome"], "answer")
+        self.assertEqual([c["quote"] for c in result["citations"]], [GOOD_QUOTE])
+
+    def test_the_model_is_told_when_its_question_is_held_back(self) -> None:
+        """The held-back ``ask_student`` result does not say it will be shown."""
+        self.seed()
+        model = self.script(
+            call("ask_student", {"question": self.CLAIM}),
+            say("Late work is free."),
+        )
+        self.chat(ASK)
+        results = " ".join(
+            m["content"] for m in model.requests[1] if m["role"] == "tool"
+        )
+        self.assertIn("Not shown", results)
+        self.assertNotIn("will be shown", results)
+
+    def test_a_document_lookup_failure_does_not_become_an_upload_prompt(self) -> None:
+        """If the saved-document check fails, the student is not asked to upload."""
+        self.seed()
+        self.script(say("Late work is free."))
+        with patch("agent.loop.has_saved_documents", side_effect=OSError("disk")):
+            result = self.chat(ASK)
+        self.assertNotEqual(result["reply"], UPLOAD_EN)
+        self.assertEqual(result["reply"], NOT_FOUND_REPLY)
+
     def test_the_question_is_searched_not_the_text_pasted_before_it(self) -> None:
         """The forced search uses the sentence that asked, not the message start."""
         self.seed()

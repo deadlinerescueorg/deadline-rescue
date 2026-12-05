@@ -10,6 +10,7 @@ import time
 import unittest
 
 from agent.policy import (
+    inherited_question,
     is_follow_up,
     is_policy_question,
     policy_sentences,
@@ -98,6 +99,7 @@ POLICY_QUESTIONS = (
     "¿Cuántas faltas puedo tener?",
     "¿Qué pasa si entrego tarde?",
     "¿Hay prórroga para el proyecto?",
+    "Do you know whether attendance is mandatory?",
 )
 
 # Everyday planning requests that must never trigger a document search.
@@ -170,6 +172,8 @@ PLANNING_MESSAGES = (
     "Faltar a clase el lunes, bloquea la mañana.",
     "Necesito copiar mis apuntes.",
     "¿Puedes bloquear mi lunes para el examen acumulativo?",
+    "Can you block Friday for an absence I already know about?",
+    "Also, move my lab to Friday.",
 )
 
 
@@ -237,9 +241,22 @@ class ClassifierTests(unittest.TestCase):
             self.assertTrue(is_follow_up(message), message)
         for message in (
             "Move my lab to Friday.",
+            "Also, move my lab to Friday.",
             "What about moving my lab to Friday and replanning everything after it?",
         ):
             self.assertFalse(is_follow_up(message), message)
+
+    def test_a_chain_of_follow_ups_leans_on_the_first_question(self) -> None:
+        """Follow-ups are skipped until a policy question, or another message."""
+        question = "What is the late policy for CHEM 101?"
+        self.assertEqual(
+            inherited_question([question, "and extensions?", "and for labs?"]),
+            question,
+        )
+        self.assertIsNone(
+            inherited_question([question, "Move my lab to Friday.", "and for labs?"])
+        )
+        self.assertIsNone(inherited_question([]))
 
     def test_empty_and_blank_messages(self) -> None:
         """Nothing to classify means not a policy question."""

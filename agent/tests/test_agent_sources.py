@@ -370,10 +370,13 @@ class QuotedAnswerTests(AgentHarness):
     def test_made_up_policy_answer_without_any_tool_is_not_found(self) -> None:
         """A policy question answered with an invented quote gets the fixed reply."""
         result = self.ask(
-            say('The syllabus says "Late work is free forever, no questions asked."')
+            say('The syllabus says "Late work is free forever, no questions asked."'),
+            say("It says late work is free forever."),
         )
-        self.assertNotIn("free forever", result["reply"])
+        self.assertEqual(result["reply"], NOT_FOUND_REPLY)
         self.assertEqual(result["citations"], [])
+        searches = [a for a in result["actions"] if a["name"] == "search_documents"]
+        self.assertEqual(len(searches), 1)
 
     def test_unrelated_verified_quote_does_not_launder_a_made_up_one(self) -> None:
         """Only quotes among this turn's citations survive in the reply."""
