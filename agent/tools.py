@@ -77,6 +77,7 @@ from .sources import (
     stored_text,
     validate_quote,
 )
+from .stated_time import CLOCK_TIME, LOOSE_TIME, RECENT_MESSAGES, stated_time
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +128,8 @@ class ToolContext:
     candidates: list[Candidate] = field(default_factory=list)
     clarification: str | None = None
     # The student's message this turn, used only to check that a deadline's
-    # time of day was stated and not copied from the old deadline.
+    # time of day was stated and not copied from the old deadline. Earlier
+    # turns are read from the stored chat (see ``agent.stated_time``).
     message: str = ""
     download_url: str | None = None
     flags: list[str] = field(default_factory=list)
@@ -310,8 +312,10 @@ class TaskUpdateArgs(_Args):
     due_time: Annotated[time, BeforeValidator(_time_text)] | None = Field(
         default=None,
         description="Deadline time of day, HH:MM (24-hour). Include it ONLY "
-        "if the student said it; never copy the old deadline's time or guess. "
-        "Omit it when they gave only a date and the server will ask them.",
+        "if the student said it (in this message, or earlier in the chat "
+        "about this same task); never copy the old deadline's time or guess. "
+        "Omit it when they gave only a date and the server will check the "
+        "chat, then ask them.",
     )
 
     @model_validator(mode="after")
@@ -1058,30 +1062,56 @@ def propose_progress(ctx: ToolContext, args: ProgressArgs) -> str:
     )
 
 
-# A clock time as a student writes it: "5 pm", "5:30pm", "17:00", "noon", or
-# the Spanish "las 5", "17 h", "mediodía" / "medianoche".
-_CLOCK_TIME = re.compile(
-    r"\d{1,2}:\d{2}|\b\d{1,2}\s*(?:[ap]\.?\s?m\b|h\b|hrs?\b)|\b(?:noon|midnight)\b"
-    r"|\b(?:las?|a\s+la)\s+(?:\d{1,2}|una|dos|tres|cuatro|cinco|seis|siete|ocho"
-    r"|nueve|diez|once|doce)\b|\bmedio\s?d[ií]a\b|\bmedianoche\b"
-    r"|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
-    r"\s*(?:[ap]\.?\s?m\b|o'?clock)",
-    re.IGNORECASE,
-)
+def _remembered_time(
+    ctx: ToolContext, task: Mapping[str, Any]
+) -> tuple[time | None, bool]:
+    """The time the student stated earlier about this task, and if it is unclear.
 
-
-def _copies_old_time(ctx: ToolContext, task: Mapping[str, Any], due_time: time) -> bool:
-    """Whether ``due_time`` is the old deadline's clock time with none stated.
-
-    A model that was told only a date tends to keep the old deadline's time of
-    day (the live evaluation saw "1:00 PM" carried over). The schema asks it to
-    omit ``due_time`` then, but this is the code-level backstop: the old time
-    is accepted only when this turn's student message actually contains a
-    clock time.
+    Read from the stored chat (this turn's own message excluded) by
+    :func:`~agent.stated_time.stated_time`, never from what the model says
+    the student said.
     """
+    history = [
+        m
+        for m in ctx.memory.messages(ctx.owner, RECENT_MESSAGES + 1)
+        if m.turn != ctx.turn
+    ]
+    titles = {t["id"]: t["title"] for t in planning_inputs(ctx.owner)["tasks"]}
+    return stated_time(history, task["id"], titles, ctx.now)
+
+
+def _stated_due_time(
+    ctx: ToolContext, task: Mapping[str, Any], due_time: time | None
+) -> tuple[time | None, bool]:
+    """Choose the deadline's time of day, or None to ask the student for it.
+
+    Returns the time and whether it came from an earlier message. A model that
+    was told only a date tends to keep the old deadline's time of day (the live
+    evaluation saw "1:00 PM" carried over). The schema asks it to omit
+    ``due_time`` then; this is the code-level backstop. The old time is
+    accepted only when this turn's student message contains a clock time, or
+    when the student stated that same time earlier about this same task.
+    """
+    if CLOCK_TIME.search(ctx.message) is not None:
+        return due_time, False
+    # A time this turn that the detector cannot read ("Friday at 5") is still a
+    # time the student gave now: an earlier one must not stand in for it.
+    loose = LOOSE_TIME.search(ctx.message) is not None
+    remembered, unclear = (None, False) if loose else _remembered_time(ctx, task)
+    if due_time is None:
+        return remembered, remembered is not None
+    if remembered is not None and (remembered.hour, remembered.minute) == (
+        due_time.hour,
+        due_time.minute,
+    ):
+        return due_time, True
+    if remembered is not None or unclear:
+        # The student said a different time, or said something that cannot be
+        # told apart, so the model's time is a guess: ask.
+        return None, False
     old = datetime.fromisoformat(task["due"]).astimezone(ZoneInfo(task["timezone"]))
-    same = (old.hour, old.minute) == (due_time.hour, due_time.minute)
-    return same and _CLOCK_TIME.search(ctx.message) is None
+    copied = (old.hour, old.minute) == (due_time.hour, due_time.minute)
+    return (None if copied else due_time), False
 
 
 def propose_task_update(ctx: ToolContext, args: TaskUpdateArgs) -> str:
@@ -1089,9 +1119,11 @@ def propose_task_update(ctx: ToolContext, args: TaskUpdateArgs) -> str:
     task = _task(ctx, args.task_id)
     if args.total_minutes is None and args.due_date is None:
         raise ToolError("Give a new total estimate, a new deadline, or both.")
-    if args.due_date is not None and (
-        args.due_time is None or _copies_old_time(ctx, task, args.due_time)
-    ):
+    due_time: time | None = None
+    from_earlier = False
+    if args.due_date is not None:
+        due_time, from_earlier = _stated_due_time(ctx, task, args.due_time)
+    if args.due_date is not None and due_time is None:
         # The student gave only a date. Never reuse the old deadline's time of
         # day: the server asks, in the student's language, and ends the turn.
         # Nothing is proposed, so the estimate (if any) is re-proposed with the
@@ -1120,11 +1152,9 @@ def propose_task_update(ctx: ToolContext, args: TaskUpdateArgs) -> str:
             )
         payload["total_minutes"] = args.total_minutes
         parts.append(f"total estimate {args.total_minutes} minutes")
-    if args.due_date is not None and args.due_time is not None:
+    if args.due_date is not None and due_time is not None:
         zone = ZoneInfo(task["timezone"])
-        due = datetime.combine(args.due_date, args.due_time).replace(
-            second=0, microsecond=0
-        )
+        due = datetime.combine(args.due_date, due_time).replace(second=0, microsecond=0)
         _check_year(ctx, due)
         aware = due.replace(tzinfo=zone)
         if aware.utcoffset() != aware.replace(fold=1).utcoffset():
@@ -1146,6 +1176,9 @@ def propose_task_update(ctx: ToolContext, args: TaskUpdateArgs) -> str:
         label = f"deadline {when(aware, task['timezone'])} ({task['timezone']})"
         if task["timezone"] != ctx.timezone:
             label += f", which differs from the planning zone {ctx.timezone}"
+        if from_earlier:
+            # Say where the time came from, so the student can catch a wrong one.
+            label += f" ({text(ctx.language or 'en', 'due_time_earlier')})"
         parts.append(label)
     return _propose(
         ctx,
