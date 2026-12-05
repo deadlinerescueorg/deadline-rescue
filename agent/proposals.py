@@ -34,6 +34,7 @@ from scheduling.language import LocalizedHTTPException
 from scheduling.plan_store import PlanStore
 
 from .memory import Proposal
+from .rest_changes import apply_kind, apply_rest
 from .texts_errors import AGENT_ERRORS
 
 
@@ -150,5 +151,9 @@ def apply_proposal(owner: str, proposal: Proposal, plans: PlanStore) -> None:
         _update_task(owner, proposal)
     elif proposal.kind == "set_constraints":
         _set_constraints(owner, proposal, plans)
+    elif proposal.kind == "set_rest":
+        apply_rest(owner, proposal, plans)
+    elif proposal.kind == "set_task_kind":
+        apply_kind(owner, proposal)
     else:
         raise LocalizedHTTPException(422, AGENT_ERRORS, "unknown_proposal")

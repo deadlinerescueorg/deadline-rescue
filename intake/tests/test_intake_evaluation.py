@@ -16,6 +16,8 @@ from unittest.mock import patch
 
 import httpx2
 
+from agent import llm
+from agent.llm import prime_reasoning_catalog
 from evaluation.intake import run
 from intake import calendars, pdf
 from intake.api import app, model_transport
@@ -336,9 +338,27 @@ class ModelRunTests(unittest.TestCase):
             },
         }
         stdout = io.StringIO()
+        # Cold model catalog: the replay itself must keep the chat client from
+        # fetching it, and nothing may reach the saved replies but the parse.
+        prime_reasoning_catalog(None)
+        self.addCleanup(prime_reasoning_catalog, None)
+        sent: list[str] = []
+        real_send = llm.send_within_deadline
+
+        def record(
+            request: httpx2.Request,
+            *,
+            limits: llm.RequestLimits,
+            transport: httpx2.BaseTransport | None = None,
+        ) -> httpx2.Response:
+            """Note each request's method and pass it on (the model one is mocked)."""
+            sent.append(request.method)
+            return real_send(request, limits=limits, transport=transport)
+
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(run, "send_within_deadline") as network,
+            patch("agent.llm.send_within_deadline", side_effect=record),
             redirect_stdout(stdout),
         ):
             path = Path(directory) / "replies.json"
@@ -346,6 +366,7 @@ class ModelRunTests(unittest.TestCase):
             code = run.main(["--replay", str(path), "--bundle", "1", "--pause", "0"])
         self.assertEqual(code, 0)
         network.assert_not_called()
+        self.assertEqual(sent, ["POST"])
         report = json.loads(stdout.getvalue())
         self.assertEqual(report["bundles"][0]["reader"], "assistant")
         self.assertEqual(report["bundles"][0]["tp"], 1)
