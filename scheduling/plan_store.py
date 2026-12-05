@@ -297,15 +297,16 @@ class PlanStore:
             return _read_pins(database, owner, as_utc(now))
 
     @contextmanager
-    def hold_pins(
-        self, owner: str, expected: tuple[Session, ...], now: datetime
-    ) -> Iterator[None]:
-        """Hold pin writes while confirming a preview with a matching pin set."""
+    def hold_planning_controls(
+        self, owner: str, now: datetime
+    ) -> Iterator[tuple[StudentConstraints | None, tuple[Session, ...]]]:
+        """Read limits and pins while holding the plan store's write lock."""
         with self._database() as database:
             database.execute("BEGIN IMMEDIATE")
-            if _read_pins(database, owner, as_utc(now)) != expected:
-                raise StalePinsError
-            yield
+            yield (
+                _read_constraints(database, owner),
+                _read_pins(database, owner, as_utc(now)),
+            )
 
     def set_pin(
         self,
@@ -573,12 +574,12 @@ class PlanStore:
             # A checked-in run is history even when answered before its end.
             database.execute(
                 "DELETE FROM workspace_pins WHERE owner = ? AND task = ?"
-                " AND start < ? AND end > ?",
+                " AND start >= ? AND end <= ?",
                 (
                     owner,
                     stored.task_id,
-                    stored.end.isoformat(),
                     stored.start.isoformat(),
+                    stored.end.isoformat(),
                 ),
             )
             return stored, False
@@ -668,10 +669,7 @@ class PlanStore:
     def constraints(self, owner: str) -> StudentConstraints | None:
         """Read the owner's declared constraints, or None if never saved."""
         with self._database() as database:
-            row = database.execute(
-                "SELECT data FROM workspace_constraints WHERE owner = ?", (owner,)
-            ).fetchone()
-        return None if row is None else StudentConstraints.model_validate_json(row[0])
+            return _read_constraints(database, owner)
 
     def constraints_state(self, owner: str) -> tuple[StudentConstraints, int]:
         """Read the owner's limits (empty if none) with their revision (0 if none)."""
@@ -739,6 +737,15 @@ class PlanStore:
         return self.update_constraints(
             owner, lambda _: constraints, expected_revision=expected_revision
         )[0]
+
+
+def _read_constraints(
+    database: sqlite3.Connection, owner: str
+) -> StudentConstraints | None:
+    row = database.execute(
+        "SELECT data FROM workspace_constraints WHERE owner = ?", (owner,)
+    ).fetchone()
+    return None if row is None else StudentConstraints.model_validate_json(row[0])
 
 
 def _read_pins(

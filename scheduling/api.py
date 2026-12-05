@@ -65,9 +65,10 @@ from intake.api import (
     finish_task,
     log_work_capped,
     planning_inputs,
+    read_planning_inputs,
     require_time,
     trial_inputs,
-    update_task,
+    write_task_links,
 )
 from intake.api import Session as HistorySession
 from intake.api import app as intake_app
@@ -437,9 +438,13 @@ def logged_work(owner: str) -> list[tuple[datetime, int]]:
     skipped rather than failing the plan.
     """
     with intake_database() as db:
-        rows = db.execute(
-            "SELECT recorded, minutes FROM intake_work WHERE owner=?", (owner,)
-        ).fetchall()
+        return _read_logged_work(db, owner)
+
+
+def _read_logged_work(db: sqlite3.Connection, owner: str) -> list[tuple[datetime, int]]:
+    rows = db.execute(
+        "SELECT recorded, minutes FROM intake_work WHERE owner=?", (owner,)
+    )
     entries: list[tuple[datetime, int]] = []
     for recorded, minutes in rows:
         try:
@@ -448,7 +453,7 @@ def logged_work(owner: str) -> list[tuple[datetime, int]]:
             continue
         if stamp.tzinfo is not None and isinstance(minutes, int):
             entries.append((stamp, minutes))
-    return entries
+    return sorted(entries)
 
 
 def workspace_request(
@@ -514,6 +519,7 @@ class SolvedInputs:
     inputs: PlanningInputs
     constraints: StudentConstraints | None
     pins: tuple[Session, ...] = ()
+    work_entries: list[tuple[datetime, int]] | None = None
 
     @property
     def revision(self) -> str:
@@ -798,7 +804,10 @@ def replan_from(
     the change and replanning would. Raises as :func:`replan_request` does.
     """
     inputs, constraints = solved.inputs, solved.constraints
-    adapted = _adapt_workspace(inputs, body, now, constraints, logged_work(owner))
+    work = solved.work_entries
+    adapted = _adapt_workspace(
+        inputs, body, now, constraints, work if work is not None else logged_work(owner)
+    )
     old_request = previous.request
     request = adapted.request
     try:
@@ -1348,10 +1357,7 @@ def _solve_what_if(
     not produce a plan, the first (infeasible) answer stands.
     """
     outcome = replan_schedule(request, previous_sessions=previous)
-    if (
-        outcome.schedule.status != SolveStatus.INFEASIBLE
-        or outcome.schedule.solver_status == "PIN_CONFLICT"
-    ):
+    if outcome.schedule.status != SolveStatus.INFEASIBLE:
         return outcome
     best = replan_schedule(request, previous_sessions=previous, triage=True)
     planned = (SolveStatus.FEASIBLE, SolveStatus.OPTIMAL, SolveStatus.TRIAGE)
@@ -1472,11 +1478,22 @@ class LinkPreview:
     revision: str
 
 
+@dataclass(frozen=True)
+class _LinkPlan:
+    plan: ReplanInputs
+    update: TaskUpdate
+    revision: str
+    input_revision: str
+
+
 def _link_plan(
     version_id: str, body: LinkPreviewRequest, ctx: PlanningContext
-) -> tuple[ReplanInputs, TaskUpdate, str]:
+) -> _LinkPlan:
     previous = _owned_version(ctx.owner, version_id, ctx.store)
-    inputs = planning_inputs(ctx.owner)
+    with intake_database() as db:
+        db.execute("BEGIN")
+        inputs = read_planning_inputs(db, ctx.owner)
+        work = _read_logged_work(db, ctx.owner)
     earlier, later = str(body.earlier), str(body.later)
     tasks = {task["id"]: task for task in inputs["tasks"]}
     if earlier not in tasks or later not in tasks:
@@ -1504,7 +1521,7 @@ def _link_plan(
         start_date=previous.request.start_date,
         timezone=previous.request.timezone,
     )
-    solved = SolvedInputs(inputs, constraints, ctx.store.pins(ctx.owner, ctx.now))
+    solved = SolvedInputs(inputs, constraints, ctx.store.pins(ctx.owner, ctx.now), work)
     plan = replan_from(ctx.owner, previous, solved, window, ctx.now)
     request = plan.adapted.request
     revision = sha256(
@@ -1521,7 +1538,7 @@ def _link_plan(
             )
         ).encode()
     ).hexdigest()
-    return plan, update, revision
+    return _LinkPlan(plan, update, revision, before)
 
 
 @router.post("/versions/{version_id}/preview-link")
@@ -1530,12 +1547,13 @@ def preview_link(
 ) -> LinkPreview:
     """Preview a new order with current inputs and pins, without saving it."""
     with _what_if_slot(ctx.owner):
-        plan, _, revision = _link_plan(version_id, body, ctx)
+        link = _link_plan(version_id, body, ctx)
+        plan = link.plan
         outcome = _solve_what_if(plan.adapted.request, plan.previous.sessions)
         preview = _what_if_response(
             plan.adapted, plan.solved.inputs, outcome, plan.previous, ctx.lang
         )
-        return LinkPreview(preview, revision)
+        return LinkPreview(preview, link.revision)
 
 
 @router.post("/versions/{version_id}/apply-link")
@@ -1544,21 +1562,28 @@ def apply_link(
 ) -> Literal["fits", "triage"]:
     """Save the link once the student confirms a still-current preview."""
     with _what_if_slot(ctx.owner):
-        plan, update, revision = _link_plan(version_id, body, ctx)
-        if revision != body.revision:
+        link = _link_plan(version_id, body, ctx)
+        if link.revision != body.revision:
             raise LocalizedHTTPException(409, SCHEDULING_ERRORS, "stale_link")
+        plan = link.plan
         outcome = _solve_what_if(plan.adapted.request, plan.previous.sessions)
-        status = what_if_status(outcome.schedule.status)
-        _, _, latest_revision = _link_plan(version_id, body, ctx)
-        if status != body.status or latest_revision != revision:
+        if what_if_status(outcome.schedule.status) != body.status:
             raise LocalizedHTTPException(409, SCHEDULING_ERRORS, "stale_link")
-        try:
-            with ctx.store.hold_pins(ctx.owner, plan.solved.pins, ctx.now):
-                update_task(body.later, update, ctx.owner)
-        except StalePinsError as error:
-            raise LocalizedHTTPException(
-                409, SCHEDULING_ERRORS, "stale_link"
-            ) from error
+        # As in check-ins, take the plan store's write lock before intake's.
+        with (
+            ctx.store.hold_planning_controls(ctx.owner, ctx.now) as (constraints, pins),
+            intake_database() as db,
+        ):
+            db.execute("BEGIN IMMEDIATE")
+            if (
+                pins != plan.solved.pins
+                or constraints != plan.solved.constraints
+                or _input_revision(read_planning_inputs(db, ctx.owner), constraints)
+                != link.input_revision
+                or _read_logged_work(db, ctx.owner) != plan.solved.work_entries
+            ):
+                raise LocalizedHTTPException(409, SCHEDULING_ERRORS, "stale_link")
+            write_task_links(db, body.later, link.update, ctx.owner)
         return body.status
 
 
