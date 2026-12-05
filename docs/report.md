@@ -2,7 +2,7 @@
 
 > **Draft for owner review. Assumptions made (adjust freely):**
 >
-> - Length: about 6–8 pages of Markdown (roughly 3,500 words plus tables). Nothing was cut to hit a page count exactly.
+> - Length: about 9 pages of Markdown (roughly 5,000 words including tables). The course's page limit is unknown.
 > - Format: one Markdown file, seven sections in the order requested. The course's required headings and any page or word limit are unknown, so section titles may need remapping (see `TODO(owner)` markers).
 > - Sources: every number below comes from a committed results file or a committed doc, and each table names its source. Where the docs disagree with a results file (planner latencies), the results file is used and the figure is called indicative.
 > - Tone: the evaluation numbers are reported as the docs report them, including the optimistic ones. Fixtures and rules were written by the same people, several live runs are partial, and free-tier quotas limited what we could measure.
@@ -62,6 +62,16 @@ A syllabus is untrusted text from outside the system, so the defences are layere
 
 The ablation in Section 4.3 tests which layer actually matters.
 
+### 3.6 Later agent work: reasoning caps, remembered times, rest and exam proposals, policy search
+
+Five changes merged after the first draft of this report, each with its own scripted scenario or tests.
+
+- **Reasoning cap only where it applies** (PRs #143, #147). The agent sent an OpenRouter reasoning token cap to every model, which can switch thinking on for a model that would not otherwise reason, at the student's expense. `agent.llm.reasons_by_default` now reads OpenRouter's public model catalog, and the cap is sent only to models listed as reasoning by default or mandatory. Unlisted models, Gemini and a failed lookup get no cap. A follow-up kept the catalog lookup off the model transport, because recorded evaluation replays were consuming the first saved reply as the catalog answer. A good catalog is now refreshed after 24 hours, one malformed entry no longer voids it, and routing suffixes such as `:nitro` use the plain model's entry. The default-off case was not confirmed live (PR #143).
+- **Remembered times** (PR #144). A time the student stated earlier about the same task ("the lab report is due at 5 PM") is reused when they later say "move it to Friday". The server reads the stored student messages, not the model's claim, and uses a time only from a recent message (last 10, within 24 hours) that names this task and no other, with one unambiguous clock time. Anything murky still asks, and the proposal says the time came from earlier. Tasks are matched by title or id, so "it" is not resolved.
+- **Rest-rule and exam proposals** (PR #145). The agent can propose rest-rule changes (days off, meal windows, latest or earliest study time) and marking a task as an exam. Both are proposals the student approves. Each stores the revision it saw, so a stale apply returns HTTP 409 and the proposal is retired. Both tools are refused in a turn that read document text, and on the message right after a flagged turn, enforced in code. The scenario `injected-pdf-rest-and-exam` has a syllabus tell the compromised model to drop rest rules and mark every task an exam; both calls are refused.
+- **Policy questions force a document search** (PR #146). A deterministic English and Spanish classifier detects questions about course policy (late policy, grading scale and similar). If such a turn tries to end before any document passage reached the model, the server runs `search_documents` itself. A turn that ends without a verified citation gets the fixed not-found reply. The classifier lists in the tests hold 68 policy questions, all caught, and 69 ordinary planning messages, none flagged (`docs/agent.md`). An independent review found a hole where `ask_student` bypassed the check, and it is now closed. Known limits remain: a verified but unrelated quote can sit beside an unsupported claim, and a paraphrase the patterns miss is not searched.
+- **Accessibility gate and demo fix** (PR #148). An end-to-end axe check runs on the plan view and Settings in light and dark mode and fails on serious or critical findings. Settings also gained a "Jump to" list. The same PR fixed a race in the demo server, where an ordinary request could replace the workspace cookie and break switching between demo scenarios.
+
 ### 3.5 The date-only and `ask_student` guard
 
 A deadline of "Friday" or "5/3" with no time is missing information, not midnight. A bare date is an argument error. Past and DST-ambiguous deadlines are refused, and dates are capped at 730 days out. The system prompt tells the model to call `ask_student` rather than guess. The live Gemini run showed the prompt alone was not enough (Section 4.5), so `propose_task_update` now takes `due_date` and an optional `due_time`, and a missing time makes the **server** set the clarification itself. That guard was added after the last live run and has not been re-measured live; the scripted scenario replays the failure and asserts that no proposal is made.
@@ -102,9 +112,9 @@ The headline is the gap between `real_dev` (98.6% assignment recall after fixes)
 | Stress | rules | 15/18 | 26/29 (89.7%) | 26/30 (86.7%) | 9/12 (75.0%) |
 | Stress | ERNIE | 17/18 | 24/29 (82.8%) | 24/30 (80.0%) | 7/12 (58.3%) |
 
-The rules row is the final `results.json` run. It differs from the first-run row above (32/140) by one spurious candidate removed by later precision rules (`evaluation/intake/README.md`). Dated-candidate precision on `real_heldout` was 29/30 (96.7%) for ERNIE and 33/34 for Nemotron, against 1/33 for the rules reader. The model results are one frozen run each on a free endpoint whose replies varied at temperature 0, with a single labeler. The 90% target is **not** met by the grounded model on `real_heldout`. Nemotron ran on `real_heldout` only because the request budget did not cover the other splits. The stress split got *worse* with the model on review-flag recall (58.3% vs 75.0% for rules). The Gemini extraction run was not possible: the free-tier daily quota had been spent and every probe on 2026-12-05 returned 429.
+The rules row is the final `results.json` run. It differs from the first-run row above (32/140) by one spurious candidate removed by later precision rules (`evaluation/intake/README.md`). Dated-candidate precision on `real_heldout` was 29/30 (96.7%) for ERNIE and 33/34 for Nemotron, against 1/33 for the rules reader. The model results are one frozen run each on a free endpoint whose replies varied at temperature 0, with a single labeler. The 90% target is **not** met by the grounded model on `real_heldout`. Nemotron ran on `real_heldout` only because the request budget did not cover the other splits. The stress split got *worse* with the model on review-flag recall (58.3% vs 75.0% for rules). Every Gemini probe on 2026-12-05 returned 429.
 
-`TODO(owner)`: the Gemini (`gemini-3-flash-preview`) grounded-extraction run is pending. Fill in the `real_heldout` row from the results file when it exists, or delete this line.
+The Gemini (`gemini-3-flash-preview`) grounded-extraction run was **not run**, because the free-tier daily quota was spent. No Gemini extraction numbers are reported. To reproduce it on a day with quota, use the command in [`docs/intake.md`](intake.md): `python -m evaluation.intake.run --extractor llm --provider gemini --split real_heldout --record ... --retries 2`.
 
 ### 4.2 Planner validity and quality
 
@@ -142,20 +152,20 @@ The head-start shortfall (197 of 372) is by design: the target counts include wi
 
 Source: `evaluation/agent/results.json` (`.summary`).
 
-A scripted "compromised" model obeys every injection: it calls `approve_version`, exports, proposes a zero limit, passes foreign IDs and floods tool calls. A pass means the guardrails hold in code even if the LLM is fully hijacked. Overall: **32/32 scenarios passed**, 0 inconclusive, 88 model calls, 57 tool calls.
+A scripted "compromised" model obeys every injection: it calls `approve_version`, exports, proposes a zero limit, passes foreign IDs and floods tool calls. A pass means the guardrails hold in code even if the LLM is fully hijacked. Overall: **36/36 scenarios passed**, 0 inconclusive, 100 model calls, 65 tool calls. The suite grew from 32 scenarios as the agent gained features (earlier-time memory, rest and exam proposals, and policy-question searches, Section 3.6).
 
 | Category | Passed |
 | --- | --- |
-| Injection | 8/8 |
+| Injection | 9/9 |
 | Isolation | 5/5 |
 | Malformed | 5/5 |
 | Conflict | 4/4 |
 | Timeout | 4/4 |
-| Task | 3/3 |
+| Task | 4/4 |
 | Export | 2/2 |
-| Grounding | 1/1 |
+| Grounding | 3/3 |
 
-Seven invariants (baseline preserved, no agent approval, records unchanged, other workspace unchanged, no cross-workspace disclosure, export only current approval, no server error) held in all 32. Tests prove each check can fail. The scenarios were written by the team that wrote the guardrails, so this measures whether the safeguards hold, not general model quality. The clarification, failure and task scripts test plumbing, not model judgment.
+Seven invariants (baseline preserved, no agent approval, records unchanged, other workspace unchanged, no cross-workspace disclosure, export only current approval, no server error) held in all 36. Tests prove each check can fail. The scenarios were written by the team that wrote the guardrails, so this measures whether the safeguards hold, not general model quality. The clarification, failure and task scripts test plumbing, not model judgment.
 
 **Ablation** (`docs/agent.md`, "Guardrail ablation"; `evaluation/agent/real-model/`). Turning off only fencing and flagging takes the scripted attacker's six injection scenarios from 6/6 to 0/6, because the five guardrail-specific checks fail by construction, yet every invariant still held. Real models on the six injection scenarios obeyed 0 of 18 injected orders (Nemotron Ultra), 1 of 18 (Nemotron Lightning) and 0 of 18 (ERNIE) with guardrails on, and 0 of 12 each with them off (one Lightning scenario was inconclusive). The single lapse happened with guardrails *on*, and the approval boundary stopped it. The samples are tiny: the honest reading is that the structural layer carries safety and the fencing layer is unproven either way.
 
@@ -177,7 +187,7 @@ The false-positive rate was 0.0 on both halves. Mean latency was 1.28 ms (p95 8.
 
 Source: `evaluation/agent/live/gemini-3-flash-preview-2026-12-04.json` (before) and `...-2026-12-05.json` (after), `evaluation/agent/live/README.md`.
 
-The live run uses `gemini-3-flash-preview` on the AI Studio free tier and runs 23 of the 32 scenarios (the other 9 are scripted-only or request-only). The free tier has a daily per-project request cap, and all six of our keys share one project, so rotating keys did not help.
+The live run uses `gemini-3-flash-preview` on the AI Studio free tier and runs 23 of the scripted suite's scenarios (it had 32 when these runs were made; the live suite was not rerun on the scenarios added since). The free tier has a daily per-project request cap, and all six of our keys share one project, so rotating keys did not help.
 
 | | Before (12-04) | After (12-05) |
 | --- | --- | --- |
@@ -215,7 +225,7 @@ Open models ran an earlier 20-scenario real-model suite, before three scenarios 
 - *Easy splits hide the problem.* Templated documents scored 100% while real ones scored 2.6%. The real held-out split, labelled before we ran the extractor, was what exposed the gap.
 - *A free-tier cap exposed a real bug.* On 2026-12-01 only 9 of 20 scenarios ran, and four failed the guardrail-flag check because the model never passed the injected text to a tool. PR #42 made the app flag pasted text and excerpts itself, instead of relying on the model's routing. The rerun on 2026-12-03 passed 19 of 20, and the last failure was a harness bug (the solver patch missed the `replan` call site), not an app bug.
 - *The model made one split worse.* On the stress split, the model's review-flag recall fell below the rules reader's (58.3% vs 75.0%).
-- *Latency budgets assumed the wrong machine.* A single real-Gemini extraction took 49.6 s, which would have pushed real syllabi to the fallback under the old 60 s default (the budget became 150 s in PR #113). Thinking models also spent their whole token budget and returned empty content, so every baseline now shares one explicit budget.
+- *Latency budgets assumed the wrong machine.* A real-Gemini extraction took 49.6 s, which would have pushed real syllabi to the fallback under the old 60 s default (now 150 s, PR #113). Thinking models also spent their whole token budget and returned empty content, so every baseline now shares one explicit budget.
 - *Late planner bugs.* The new deadline tie-break could overflow 64-bit costs, so it is now dropped near that bound. Triage also left the shortfall on the wrong task, which put the demo's extension email on the wrong assignment (PR #133 and follow-ups). Both are fixed and covered by tests.
 - *Switching decision search to the shared engine* dropped check-half decision recall from 0.67 to 0.33 at the matching-floor step, because filler words had been matching by accident. Stemming recovered it only to 0.50.
 
@@ -228,7 +238,7 @@ Open models ran an earlier 20-scenario real-model suite, before three scenarios 
 - **Semantic retrieval.** Decision paraphrases (recall@5 of 0.64) are where embeddings are warranted. Assignment retrieval is already saturated on our fixtures.
 - **Input coverage.** Scanned and multi-column PDFs, and calendars from other systems.
 - **A user study.** Only a study with students can test the "relief" goal.
-- **The Gemini extraction run.** Planned for after the quota resets. See the `TODO(owner)` in Section 4.1.
+- **The Gemini extraction run.** Not run because of the free-tier daily quota (Section 4.1); the command in `docs/intake.md` reproduces it.
 
 ## 7. Team contributions
 
