@@ -123,6 +123,9 @@ _EN: Final[dict[str, str]] = {
     ),
     "not_found_tail": " I'm happy to help with the rest of your plan in the meantime.",
     "meanwhile": "{core} Meanwhile, this turn: {done}.",
+    "no_documents": (
+        "I don't have your syllabus yet — upload it and I can check that for you."
+    ),
     "unverified_quote": "[a quote I could not verify was removed]",
     "no_changes": "Your plan and records were not changed.",
     "already_done": "Already done this turn: {done}. Nothing else changed.",
@@ -168,6 +171,7 @@ _ES: Final[dict[str, str]] = {
     ),
     "not_found_tail": " Mientras tanto, con gusto te ayudo con el resto de tu plan.",
     "meanwhile": "{core} Mientras tanto, esto quedó listo: {done}.",
+    "no_documents": ("Todavía no tengo tu sílabo — súbelo y puedo revisarlo por ti."),
     "unverified_quote": "[se eliminó una cita que no pude verificar]",
     "no_changes": "No cambié tu plan ni tus registros.",
     "already_done": "Esto ya quedó hecho: {done}. No cambió nada más.",
