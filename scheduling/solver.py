@@ -93,10 +93,10 @@ schedule is checked by the independent validator first; a regrouped plan
 that fails is replaced by the plan as solved.
 """
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from graphlib import TopologicalSorter
@@ -120,7 +120,13 @@ from .models import (
     normalize_future_sessions,
 )
 from .spacing import OFF_PATTERN_COST, OVER_CAP_COST, SpacingPlan, plan_spacing
-from .validation import TaskShortfall, Violation, task_shortfalls, validate_schedule
+from .validation import (
+    TaskShortfall,
+    Violation,
+    ViolationCode,
+    task_shortfalls,
+    validate_schedule,
+)
 
 DEFAULT_TIME_LIMIT_SECONDS = 5.0
 # CP-SAT workers for wall-clock solves; deterministic budgets use one worker.
@@ -328,6 +334,12 @@ def solve_schedule(
             raise ValueError("The time limit must be finite and nonnegative.")
 
     deadline = monotonic() + time_limit_seconds
+    if request.pinned_sessions and (
+        conflicts := validate_schedule(
+            request, request.pinned_sessions, partial=True, session_details=True
+        )
+    ):
+        return SolveResult(SolveStatus.INFEASIBLE, "PIN_CONFLICT", violations=conflicts)
     slots = _slots(request, triage=triage)
     tasks = [task for task in request.tasks if task.required_blocks]
     objective = _Objective.build(request, slots, preferred_sessions, triage=triage)
@@ -362,22 +374,62 @@ def solve_schedule(
                 status = (
                     SolveStatus.OPTIMAL if objective.retaining else SolveStatus.FEASIBLE
                 )
-                return _validated(request, objective, hint, status, _FLOW_STATUS)
+                checked = _validated(request, objective, hint, status, _FLOW_STATUS)
+                if (
+                    not request.pinned_sessions
+                    or checked.status != SolveStatus.INVALID_PLAN
+                ):
+                    return checked
     if triage:
         # The relabelled flow hint can be beaten by a greedy one when
         # prerequisites bind; every triage candidate is a plan, so keep the
         # cheapest.
         greedy = _greedy_candidates(request, slots, objective)
         hint = _best_hint(request, objective, (*greedy, hint) if hint else greedy)
-    return _solve_cp_sat(
+    budget = _Budget(deadline, deterministic_time_limit)
+    result = _solve_cp_sat(
         request,
         objective,
         hint
         or _best_hint(request, objective, _greedy_candidates(request, slots, objective))
         or {},
         bound=bound,
-        budget=_Budget(deadline, deterministic_time_limit),
+        budget=budget,
     )
+    return _attribute_pin_failure(request, result, budget, triage=triage)
+
+
+def _attribute_pin_failure(
+    request: ScheduleRequest, result: SolveResult, budget: "_Budget", *, triage: bool
+) -> SolveResult:
+    """Check whether a proven infeasible plan can fit once pins are released."""
+    if (
+        request.pinned_sessions
+        and result.status == SolveStatus.INFEASIBLE
+        and not budget.exhausted()
+    ):
+        unpinned = solve_schedule(
+            replace(request, pinned_sessions=()),
+            time_limit_seconds=budget.wall(IMPROVE_SECONDS),
+            deterministic_time_limit=budget.work(IMPROVE_DETERMINISTIC),
+            triage=triage,
+        )
+        if unpinned.status in (
+            SolveStatus.FEASIBLE,
+            SolveStatus.OPTIMAL,
+            SolveStatus.TRIAGE,
+        ):
+            return replace(
+                result,
+                solver_status="PIN_CONFLICT",
+                violations=tuple(
+                    Violation(ViolationCode.PIN_PLAN, task_id)
+                    for task_id in sorted(
+                        {pin.task_id for pin in request.pinned_sessions}
+                    )
+                ),
+            )
+    return result
 
 
 @dataclass(frozen=True)
@@ -555,10 +607,10 @@ def _solve_cp_sat(
             _StopAtBound(bound, slack),
             budget.limits(),
         )
+        budget.spend(found.deterministic_time)
         if found.assignment is None:
             return _fallback(request, objective, hint, found)
         hint = found.assignment
-        budget.spend(found.deterministic_time)
         if budget.exhausted() or (objective.triage and found.code == cp_model.OPTIMAL):
             # With no budget left an improvement phase could only re-encode
             # the model and report UNKNOWN, and after a proven triage optimum
@@ -571,6 +623,7 @@ def _solve_cp_sat(
         slack = 0
         limits = budget.limits(IMPROVE_SECONDS, IMPROVE_DETERMINISTIC)
     found = _search(request, objective, hint, _StopAtBound(bound, slack), limits)
+    budget.spend(found.deterministic_time)
     if found.assignment is None:
         return _fallback(request, objective, hint, found)
     status = (
@@ -1089,8 +1142,17 @@ class _Objective:
         Every task needs exactly its blocks, except in triage, where any
         assignment built within the caps and hard rules is a plan (the
         validator still checks it before release). A head start (a paced
-        task) is never required.
+        task) is never required. Every pin must be present even in triage.
         """
+        starts = self.slots.starts
+        for pin in request.pinned_sessions:
+            index = bisect_left(starts, pin.start)
+            if (
+                index == len(starts)
+                or starts[index] != pin.start
+                or index not in assignment.get(pin.task_id, ())
+            ):
+                return False
         return self.triage or all(
             len(assignment.get(task.id, ())) == task.required_blocks
             for task in request.tasks
@@ -1641,6 +1703,12 @@ def _encode(
         in_slot = [row[index] for row in encoding.choices.values() if index < len(row)]
         if len(in_slot) > 1:
             model.add_at_most_one(in_slot)
+    if request.pinned_sessions:
+        indices = {start: index for index, start in enumerate(slots.starts)}
+        for pin in request.pinned_sessions:
+            row = encoding.choices.get(pin.task_id, [])
+            slot = indices.get(pin.start, len(slots.starts))
+            model.add(row[slot] == 1 if slot < len(row) else False)
     _add_prerequisites(encoding, request)
     _add_daily_limits(encoding, request)
     retained = [
