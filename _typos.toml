@@ -84,6 +84,10 @@ equivalen = "equivalen"
 componentes = "componentes"
 clases = "clases"
 sesion = "sesion"
+# Spanish words in the policy-question patterns (agent/policy.py): "extensiones"
+# (extensions) and "academica" (academic, accent folded away).
+extensiones = "extensiones"
+academica = "academica"
 # Stem of the regex alternative "categor[ií]as?" in intake/weights.py.
 categor = "categor"
 # "caracteres" (characters) in the Spanish validation messages
