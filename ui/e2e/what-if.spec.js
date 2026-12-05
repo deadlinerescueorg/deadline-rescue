@@ -70,3 +70,49 @@ test("a preview shows the change and saves nothing until confirmed", async ({
     page.getByText("Draft ready. Look it over, then approve it."),
   ).toBeVisible();
 });
+
+test("the planner previews the slider and an evening before applying both", async ({
+  page,
+}) => {
+  await page.goto("/?demo=missed");
+  const before = await (await page.request.get(LIMITS)).json();
+  const approved = await (await page.request.get(LATEST)).json();
+  try {
+    await page.getByRole("button", { name: "Try a change" }).click();
+    const slider = page.getByRole("slider", { name: "Daily study limit" });
+    await slider.press("ArrowLeft");
+    await page.getByLabel("Block an evening").selectOption("2026-12-10");
+
+    const preview = page.getByRole("region", { name: "Preview schedule" });
+    await expect(
+      preview.getByRole("region", { name: "Weekly schedule" }),
+    ).toBeVisible();
+    expect(await (await page.request.get(LIMITS)).json()).toEqual(before);
+    expect(await (await page.request.get(LATEST)).json()).toEqual(approved);
+
+    const draft = page.waitForResponse(
+      (res) =>
+        res.request().method() === "POST" && res.url().endsWith("/replan"),
+    );
+    await preview.getByRole("button", { name: "Apply changes" }).click();
+    const result = await draft;
+    expect(result.ok()).toBeTruthy();
+    expect(["optimal", "feasible", "triage"]).toContain(
+      (await result.json()).result.status,
+    );
+    const saved = await (await page.request.get(LIMITS)).json();
+    expect(saved.daily_max_minutes).toBe(before.daily_max_minutes - 30);
+    expect(saved.blocked).toHaveLength(before.blocked.length + 1);
+    expect(saved.blocked.at(-1).label).toBe("Evening off");
+    expect(
+      (await (await page.request.get(LATEST)).json()).plan.version_id,
+    ).toBe(approved.plan.version_id);
+  } finally {
+    const current = await (await page.request.get(LIMITS)).json();
+    const restored = await page.request.put(LIMITS, {
+      headers: CSRF,
+      data: { ...before, revision: current.revision },
+    });
+    expect(restored.ok()).toBeTruthy();
+  }
+});
