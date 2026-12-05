@@ -617,6 +617,10 @@ class EndpointTests(unittest.TestCase):
 
     def setUp(self) -> None:
         """Isolate the database and route provider calls to a mock."""
+        # Start with an empty model catalog so no test fetches one; the
+        # unittest runner has no conftest to do this.
+        prime_reasoning_catalog({})
+        self.addCleanup(prime_reasoning_catalog, None)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         environment = patch.dict(
