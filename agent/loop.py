@@ -36,6 +36,7 @@ from scheduling.api import SchedulePreview
 from scheduling.solver import SolveStatus
 
 from .guardrails import (
+    HISTORY_MESSAGES,
     MAX_MESSAGE_CHARS,
     SYSTEM_PROMPT,
     clip_fenced,
@@ -78,7 +79,6 @@ MAX_MODEL_RETRIES = 2
 # A provider that timed out once usually times out again, and each attempt
 # can take the full per-call timeout, so a timeout is retried only once.
 MAX_TIMEOUT_RETRIES = 1
-HISTORY_MESSAGES = 10
 BACKOFF_SECONDS = (1.0, 2.0)
 # Longest wait honoured from a provider's Retry-After header.
 MAX_RETRY_AFTER_SECONDS = 30.0
