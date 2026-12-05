@@ -53,7 +53,12 @@ from .llm import (
 )
 from .memory import ActionEntry, ActionKind, ActionStatus, ChatMessage, Proposal
 from .messages import Lang, choose_language, model_error, text
-from .policy import has_saved_documents, is_policy_question, search_for
+from .policy import (
+    has_saved_documents,
+    is_follow_up,
+    is_policy_question,
+    search_for,
+)
 from .sources import Citation, neutralise_quotes
 from .tools import (
     NoArgs,
@@ -156,6 +161,8 @@ class _Turn:
         self.message = ""
         # The server runs the search for a policy turn at most once.
         self.search_forced = False
+        # Index of the model step now running, for the steps still left.
+        self.step = 0
         # Whether the workspace has documents to search; read once, on demand.
         self._has_documents: bool | None = None
 
@@ -524,6 +531,11 @@ def run_turn(
     turn.policy = is_policy_question(message)
     try:
         messages = _context_messages(ctx, message)
+        if not turn.policy and is_follow_up(message):
+            # "And what about extensions?" asks about the same thing as the
+            # student's previous message, read before this one is stored.
+            earlier = [m for m in ctx.memory.messages(ctx.owner, 4) if m.role == "user"]
+            turn.policy = bool(earlier) and is_policy_question(earlier[-1].content)
     except Exception:
         logger.exception("Could not retrieve agent memory")
         ctx.memory.add_message(ctx.owner, ctx.turn, "user", message, ctx.now)
@@ -595,7 +607,10 @@ def _ungrounded_reply(turn: _Turn) -> str | None:
     done = _changes_made(turn)
     if ctx.plan is not None and not ctx.drafted:
         done.append(text(lang, "plan_preview"))
-    core = text(lang, "no_documents" if missing else "not_found_core")
+    # A file attached to the chat is read for assignments but never saved as a
+    # document, so "upload it" would be the wrong thing to say to its owner.
+    absent = "no_documents_attached" if ctx.attachment else "no_documents"
+    core = text(lang, absent if missing else "not_found_core")
     if done:
         return text(lang, "meanwhile", core=core, done="; ".join(done))
     return core if missing else core + text(lang, "not_found_tail")
@@ -658,6 +673,7 @@ def _route(model: ChatModel, turn: _Turn, messages: list[Message]) -> TurnResult
     """Alternate model calls and tool calls until the turn reaches an outcome."""
     tools = tool_schemas(turn.ctx)
     for step in range(MAX_STEPS):
+        turn.step = step
         if turn.out_of_time():
             return _timed_out(turn)
         try:
@@ -679,7 +695,7 @@ def _route(model: ChatModel, turn: _Turn, messages: list[Message]) -> TurnResult
                 f"model:{error.kind.value}",
             )
         if not reply.tool_calls:
-            ended = _finish_or_search(turn, messages, reply.content, step)
+            ended = _finish_or_search(turn, messages, reply.content)
             if ended is not None:
                 return ended
             continue
@@ -698,7 +714,7 @@ def _route(model: ChatModel, turn: _Turn, messages: list[Message]) -> TurnResult
 
 
 def _finish_or_search(
-    turn: _Turn, messages: list[Message], content: str, step: int
+    turn: _Turn, messages: list[Message], content: str
 ) -> TurnResult | None:
     """Finish a turn whose model reply called no tools, or search first.
 
@@ -714,7 +730,7 @@ def _finish_or_search(
     ended = _force_search(turn, messages)
     if ended is not None:
         return ended
-    if turn.ctx.passages and step + 1 < MAX_STEPS:
+    if turn.ctx.passages and turn.step + 1 < MAX_STEPS:
         return None
     return _final(turn, "")
 
@@ -722,16 +738,46 @@ def _finish_or_search(
 def _must_search(turn: _Turn) -> bool:
     """Report whether a model reply with no tool call may not end this turn yet.
 
-    True for a policy question, with documents to search, that has not
-    searched them (the model's own ``search_documents`` or ``cite_quotes``
-    sets ``searched_documents``) and where the server has not searched either.
+    True for a policy question, with documents to search, when no passage has
+    reached the model yet and the server has not searched either. A search by
+    the model that found nothing (or only a junk ``cite_quotes`` call) does not
+    count: the student's own question is still worth one search.
     """
     return (
         turn.policy
         and not turn.search_forced
-        and not turn.ctx.searched_documents
+        and not turn.ctx.passages
         and turn.has_documents()
     )
+
+
+def _clarify(
+    turn: _Turn, reply: ModelReply, index: int, messages: list[Message]
+) -> TurnResult | None:
+    """End the turn with the model's question, or ground a policy turn first.
+
+    A question can carry a claim as easily as an answer ("Late work loses 25%
+    a day; want me to plan around that?"), so on a policy question with
+    nothing verified it is treated like a reply that tries to finish: the
+    server searches, or the turn ends as a document answer with nothing
+    verified. Quotation marks in a question that does stand are checked too.
+    """
+    ctx = turn.ctx
+    question = ctx.clarification or ""
+    if not turn.policy or ctx.citations:
+        question = neutralise_quotes(question, ctx.citations, _lang(turn))
+        return _finish(turn, "clarification", question)
+    ctx.clarification = None
+    # Calls later in this reply never run; answer them so the next request
+    # still pairs every tool call with a result.
+    not_run = json.dumps(
+        {"error": "Not run: course-policy questions are answered first."}
+    )
+    messages.extend(
+        {"role": "tool", "tool_call_id": skipped.id, "content": not_run}
+        for skipped in reply.tool_calls[index + 1 :]
+    )
+    return _finish_or_search(turn, messages, "")
 
 
 def _force_search(turn: _Turn, messages: list[Message]) -> TurnResult | None:
@@ -822,5 +868,5 @@ def _run_calls(
                     f"tool:{name}",
                 )
         if ctx.clarification is not None:
-            return _finish(turn, "clarification", ctx.clarification)
+            return _clarify(turn, reply, index, messages)
     return None

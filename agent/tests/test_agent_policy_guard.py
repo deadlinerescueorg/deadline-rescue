@@ -154,6 +154,105 @@ class ForcedSearchTests(AgentHarness):
         self.assertEqual(result["model_calls"], 2)
 
 
+class ReviewFindingTests(AgentHarness):
+    """Holes an independent review found in the first version of the guard."""
+
+    CLAIM = "Late work loses 25% per day. Want me to plan around that?"
+
+    def seed(self) -> None:
+        """Save one assignment whose document holds the policy text."""
+        self.confirm({**assignment(excerpt=POLICY), "course": "CHEM 101"})
+
+    def test_a_clarifying_question_cannot_carry_a_policy_claim(self) -> None:
+        """``ask_student`` on a policy turn is grounded like any other ending."""
+        self.seed()
+        self.script(call("ask_student", {"question": self.CLAIM}), say("Not sure."))
+        result = self.chat(ASK)
+        self.assertEqual(searched(result), ["search_documents"])
+        self.assertEqual(result["reply"], NOT_FOUND_REPLY)
+        self.assertEqual(result["outcome"], "answer")
+        self.assertNotIn("25%", result["reply"])
+
+    def test_a_question_after_an_unanswered_search_is_not_found(self) -> None:
+        """A policy turn that searched but cited nothing ends as not-found."""
+        self.seed()
+        self.script(
+            call("search_documents", {"query": "late policy"}),
+            call("ask_student", {"question": self.CLAIM}, "q"),
+        )
+        result = self.chat(ASK)
+        self.assertEqual(result["reply"], NOT_FOUND_REPLY)
+        self.assertNotIn("25%", result["reply"])
+
+    def test_clarifications_on_other_turns_are_unchanged_but_quotes_checked(
+        self,
+    ) -> None:
+        """A planning question still ends the turn; invented quotes are removed."""
+        self.seed()
+        self.script(call("ask_student", {"question": "What time on Friday?"}))
+        result = self.chat("Move my lab to Friday.")
+        self.assertEqual(result["outcome"], "clarification")
+        self.assertEqual(result["reply"], "What time on Friday?")
+        self.script(
+            call(
+                "ask_student", {"question": 'Do you mean "Late work is free forever"?'}
+            )
+        )
+        result = self.chat("Move my lab to Saturday.")
+        self.assertNotIn("free forever", result["reply"])
+
+    def test_a_search_that_found_nothing_does_not_cancel_the_forced_one(self) -> None:
+        """The model's junk search cannot stand in for the student's question."""
+        self.seed()
+        self.script(
+            call("search_documents", {"query": "xylophone"}),
+            say("Nothing, so late work is free."),
+            call("cite_quotes", {"quotes": [{"passage": "p1", "quote": GOOD_QUOTE}]}),
+            say("Late work loses 10% a day."),
+        )
+        result = self.chat(ASK)
+        self.assertEqual([c["quote"] for c in result["citations"]], [GOOD_QUOTE])
+        self.assertEqual(searched(result), ["search_documents"] * 2)
+
+    def test_an_attached_file_is_not_a_saved_document(self) -> None:
+        """Attaching a syllabus in chat does not get the plain upload prompt."""
+        self.script(say("Late work loses 10% per day."))
+        result = self.chat(
+            "What is the late policy in this syllabus?",
+            files={"file": ("syllabus.pdf", b"%PDF-1.4")},
+        )
+        self.assertEqual(result["reply"], text("en", "no_documents_attached"))
+        self.assertNotEqual(result["reply"], UPLOAD_EN)
+
+    def test_a_short_follow_up_inherits_the_policy_question(self) -> None:
+        """A follow-up like 'and what about extensions?' is searched too."""
+        self.seed()
+        self.script(
+            call("search_documents", {"query": "late policy"}),
+            call("cite_quotes", {"quotes": [{"passage": "p1", "quote": GOOD_QUOTE}]}),
+            say("Late work loses 10% a day."),
+        )
+        self.chat(ASK)
+        self.script(say("Extensions are granted automatically."))
+        result = self.chat("and what about extensions?")
+        self.assertEqual(searched(result), ["search_documents"])
+        self.assertNotIn("automatically", result["reply"])
+
+    def test_the_question_is_searched_not_the_text_pasted_before_it(self) -> None:
+        """The forced search uses the sentence that asked, not the message start."""
+        self.seed()
+        model = self.script(
+            say("Twenty percent."),
+            call("cite_quotes", {"quotes": [{"passage": "p1", "quote": GOOD_QUOTE}]}),
+            say("Late work loses 10% a day."),
+        )
+        result = self.chat("Reading list item. " * 40 + "What is the late policy?")
+        self.assertEqual([c["quote"] for c in result["citations"]], [GOOD_QUOTE])
+        self.assertIn(
+            GOOD_QUOTE, "\n".join(str(m["content"]) for m in model.requests[1])
+        )
+
+
 class NoChangeTests(AgentHarness):
     """Turns the guard must leave alone."""
 

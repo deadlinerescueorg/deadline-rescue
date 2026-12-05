@@ -9,7 +9,15 @@ leave alone, and a timing bound for hostile input.
 import time
 import unittest
 
-from agent.policy import is_policy_question, policy_topics
+from agent.policy import (
+    is_follow_up,
+    is_policy_question,
+    policy_sentences,
+    policy_topics,
+)
+
+SOFT_HYPHEN = "\N{SOFT HYPHEN}"
+ZERO_WIDTH_SPACE = "\N{ZERO WIDTH SPACE}"
 
 # Questions about what a course document says, in English and Spanish.
 POLICY_QUESTIONS = (
@@ -67,6 +75,29 @@ POLICY_QUESTIONS = (
     "¿Hay política de prórroga para los trabajos?",
     "¿Se elimina la nota más baja?",
     "¿Qué entra en el examen parcial?",
+    # Paraphrases an independent review found the first patterns missed.
+    "What's the final worth?",
+    "What percent is the final?",
+    "Is the final comprehensive?",
+    "Is the exam open note?",
+    "How many classes can I miss?",
+    "Is lecture mandatory?",
+    "Do we get a curve?",
+    "What's the penalty for being late?",
+    "How many points do I lose if I turn it in a day late?",
+    "Will the prof give me an extension?",
+    "What if I miss the exam?",
+    "Can we use ChatGPT for the essay?",
+    "Is there extra credit?",
+    "When are office hrs?",
+    "What's the late-work policy?",
+    "Quick question: is attendance counted toward the grade?",
+    "I want to know whether late homework is accepted.",
+    "Tell me the grading breakdown.",
+    "¿Aceptan tareas tarde?",
+    "¿Cuántas faltas puedo tener?",
+    "¿Qué pasa si entrego tarde?",
+    "¿Hay prórroga para el proyecto?",
 )
 
 # Everyday planning requests that must never trigger a document search.
@@ -118,6 +149,27 @@ PLANNING_MESSAGES = (
     "Exporta mi calendario.",
     "No puedo asistir a la reunión del viernes, replanifica por favor.",
     "Gracias, se ve bien.",
+    # Planning messages that use policy words, found by an independent review.
+    "I submitted the essay late yesterday, mark it done.",
+    "The project is worth 30% so put it first.",
+    "This counts for 20% of my grade, so make it high priority.",
+    "I have to attend a wedding on Saturday, block the whole day.",
+    "I'm collaborating with Sam on the lab, block Tuesday.",
+    "I need to retake the online quiz tonight.",
+    "Drop the lowest priority task from this week.",
+    "Can you drop the lowest priority task from this week?",
+    "When should I go to office hours to ask about the lab?",
+    "Can you draft an extension email for my professor?",
+    "Can you help me study for the cumulative final?",
+    "Is it worth studying tonight?",
+    "What's on my exam schedule?",
+    "Can I have a cheat day on Saturday?",
+    "I have two late assignments, replan please.",
+    "Study the exam format tonight and the open book part tomorrow.",
+    "Tengo una prórroga hasta el lunes, actualiza la fecha.",
+    "Faltar a clase el lunes, bloquea la mañana.",
+    "Necesito copiar mis apuntes.",
+    "¿Puedes bloquear mi lunes para el examen acumulativo?",
 )
 
 
@@ -154,6 +206,41 @@ class ClassifierTests(unittest.TestCase):
         ):
             self.assertTrue(is_policy_question(message), message)
 
+    def test_invisible_characters_do_not_hide_a_question(self) -> None:
+        """Soft hyphens and zero-width spaces pasted from a PDF are ignored."""
+        for message in (
+            f"What is the la{SOFT_HYPHEN}te pol{ZERO_WIDTH_SPACE}icy?",
+            f"Is the fi{ZERO_WIDTH_SPACE}nal cumulative?",
+        ):
+            self.assertTrue(is_policy_question(message), message)
+
+    def test_a_policy_question_after_pasted_text_is_found(self) -> None:
+        """The question can follow a lot of pasted text."""
+        message = "Homework 1 due Dec 10. " * 150 + "What is the late policy?"
+        self.assertTrue(is_policy_question(message[-4000:]))
+
+    def test_matching_sentences_are_the_search_query(self) -> None:
+        """Only the sentences that ask the policy question are searched for."""
+        message = "Plan my week. What is the late policy for CHEM 101? Thanks!"
+        self.assertEqual(
+            policy_sentences(message), ["What is the late policy for CHEM 101?"]
+        )
+        self.assertEqual(policy_sentences("Plan my week."), [])
+
+    def test_short_follow_ups_are_recognised(self) -> None:
+        """A follow-up like 'and what about extensions?' leans on the last question."""
+        for message in (
+            "and what about extensions?",
+            "What about the final?",
+            "Y las prórrogas?",
+        ):
+            self.assertTrue(is_follow_up(message), message)
+        for message in (
+            "Move my lab to Friday.",
+            "What about moving my lab to Friday and replanning everything after it?",
+        ):
+            self.assertFalse(is_follow_up(message), message)
+
     def test_empty_and_blank_messages(self) -> None:
         """Nothing to classify means not a policy question."""
         for message in ("", "   ", "\n\n"):
@@ -169,6 +256,7 @@ class RedosTests(unittest.TestCase):
         """Return how long classifying ``message`` takes."""
         started = time.perf_counter()
         is_policy_question(message)
+        policy_sentences(message)
         return time.perf_counter() - started
 
     def test_repetitive_and_near_miss_input_is_fast(self) -> None:
@@ -187,6 +275,12 @@ class RedosTests(unittest.TestCase):
             "worth " * (size // 6),
             ("grade " + "z" * 30 + " ") * (size // 37),
             " " * size + "?",
+            "\N{ARABIC LIGATURE SALLALLAHOU ALAYHE WASALLAM}" * size,
+            "a. " * (size // 3),
+            "what is the late " * (size // 17),
+            SOFT_HYPHEN * size,
+            "is the exam? " * (size // 13),
+            "what's on the " * (size // 14),
         )
         for attack in attacks:
             self.assertLess(self.timed(attack), self.LIMIT_SECONDS, attack[:30])
