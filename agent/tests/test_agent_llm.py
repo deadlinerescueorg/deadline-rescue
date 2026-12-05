@@ -14,6 +14,7 @@ from agent.llm import (
     ModelError,
     ModelErrorKind,
     model_from_env,
+    prime_reasoning_catalog,
 )
 from agent.providers import GEMINI, GEMINI_URL, OPENROUTER_URL
 
@@ -285,24 +286,79 @@ class OutputBudgetTests(unittest.TestCase):
         self.assertGreaterEqual(MAX_OUTPUT_TOKENS, 8192)
         self.assertLess(CHAT_REASONING_TOKENS, MAX_OUTPUT_TOKENS)
 
+    def _body(self, model: ChatCompletionsModel) -> dict[str, object]:
+        """Return the JSON body ``model`` sends for one empty turn."""
+        with patch(
+            "agent.llm.post_within_deadline", return_value=completion({"content": "x"})
+        ) as post:
+            model.complete([], [])
+        body: dict[str, object] = post.call_args.kwargs["json"]
+        return body
+
     def test_only_openrouter_gets_the_reasoning_field(self) -> None:
         """OpenRouter caps reasoning separately; Gemini's endpoint must not see it."""
+        prime_reasoning_catalog({"vendor/model:free": True})
         gemini = ChatCompletionsModel(
             api_key="test-key", model="gemini-3-flash-preview", provider=GEMINI
         )
-        bodies = {}
-        for name, model in (("openrouter", self.model), ("gemini", gemini)):
-            with patch(
-                "agent.llm.post_within_deadline",
-                return_value=completion({"content": "x"}),
-            ) as post:
-                model.complete([], [])
-            bodies[name] = post.call_args.kwargs["json"]
         self.assertEqual(
-            bodies["openrouter"]["reasoning"], {"max_tokens": CHAT_REASONING_TOKENS}
+            self._body(self.model)["reasoning"], {"max_tokens": CHAT_REASONING_TOKENS}
         )
-        self.assertNotIn("reasoning", bodies["gemini"])
+        self.assertNotIn("reasoning", self._body(gemini))
         self.assertEqual(GEMINI_URL, gemini.provider.url)
+
+    def test_a_default_off_model_is_never_switched_on(self) -> None:
+        """``reasoning.max_tokens`` infers ``enabled``, so no field is sent."""
+        prime_reasoning_catalog({"vendor/model:free": False})
+        self.assertNotIn("reasoning", self._body(self.model))
+
+    def test_an_unlisted_model_gets_no_reasoning_field(self) -> None:
+        """Unknown is treated like "off": no cap, never an accidental opt-in."""
+        prime_reasoning_catalog({"other/model": True})
+        self.assertNotIn("reasoning", self._body(self.model))
+
+    def test_the_catalog_decides_per_model(self) -> None:
+        """Mandatory and default-on reasoners are capped; default-off ones are not."""
+        catalog = {
+            "reasoning": {"mandatory": False, "default_enabled": True},
+            "forced": {"mandatory": True},
+            "plain": {"mandatory": False, "default_enabled": False},
+            "bare": {"mandatory": False},
+            "none": None,
+        }
+        data = [
+            {"id": f"v/{name}", "reasoning": value} for name, value in catalog.items()
+        ]
+        response = httpx2.Response(200, request=REQUEST, json={"data": data})
+        with patch("agent.llm.send_within_deadline", return_value=response) as send:
+            prime_reasoning_catalog(None)
+            bodies = {
+                name: self._body(ChatCompletionsModel(api_key="k", model=f"v/{name}"))
+                for name in catalog
+            }
+        self.assertEqual(send.call_count, 1)
+        capped = {name for name, body in bodies.items() if "reasoning" in body}
+        self.assertEqual(capped, {"reasoning", "forced"})
+
+    def test_an_unreachable_catalog_means_no_field_and_no_key(self) -> None:
+        """A failed lookup falls back to "off" and sends no credentials."""
+        prime_reasoning_catalog(None)
+        failure = httpx2.ConnectError("down")
+        with patch("agent.llm.send_within_deadline", side_effect=failure) as send:
+            self.assertNotIn("reasoning", self._body(self.model))
+            self.assertNotIn("reasoning", self._body(self.model))
+        self.assertEqual(send.call_count, 1)
+        request = send.call_args.args[0]
+        self.assertEqual(request.method, "GET")
+        self.assertNotIn("authorization", request.headers)
+
+    def test_reasoning_details_are_echoed_back_unchanged(self) -> None:
+        """The provider's reasoning blocks reach the next request byte for byte."""
+        details = [{"type": "reasoning.encrypted", "data": "abc", "index": 0}]
+        message = {"content": "x", "reasoning": "t", "reasoning_details": details}
+        with patch("agent.llm.post_within_deadline", return_value=completion(message)):
+            reply = self.model.complete([], [])
+        self.assertEqual(reply.reasoning["reasoning_details"], details)
 
     def test_a_cut_off_reply_is_a_token_limit_error(self) -> None:
         """Text that stopped mid-sentence is refused, not returned as complete."""
