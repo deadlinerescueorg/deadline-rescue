@@ -1880,6 +1880,158 @@ class DateOnlyDeadlineTests(AgentHarness):
                 self.assertEqual(len(result["proposals"]), 1)
 
 
+class RememberedDeadlineTimeTests(AgentHarness):
+    """A time the student stated earlier about the same task is not asked again."""
+
+    # The old deadline is 5 PM too, so the "copied old time" backstop would
+    # reject a correct 17:00 unless the earlier statement is remembered.
+    DUE = "2026-11-25T17:00:00"
+
+    def move_to_friday(
+        self, message: str = "Move it to Friday.", **arguments: object
+    ) -> dict[str, Any]:
+        """Script a Friday proposal for the lab report and send ``message``."""
+        self.script(
+            call(
+                "propose_task_update",
+                {"task_id": TASK_ID, "due_date": "2026-11-27", **arguments},
+            ),
+            say("Apply it to move the deadline."),
+        )
+        return self.chat(message)
+
+    def state(self, message: str) -> None:
+        """Send a turn in which the student states a time and nothing changes."""
+        self.script(say("Noted."))
+        self.assertEqual(self.chat(message)["outcome"], "answer")
+
+    def assert_asks(self, result: dict[str, Any]) -> None:
+        """The server asked for the time and proposed nothing."""
+        self.assertEqual(result["outcome"], "clarification")
+        self.assertEqual(result["proposals"], [])
+        self.assertEqual(result["reply"], "What time on 2026-11-27 is it due?")
+
+    def test_a_time_stated_earlier_for_the_same_task_is_accepted(self) -> None:
+        """Saying 5 PM, then asking to move it to Friday, proposes 5 PM unasked."""
+        self.confirm(assignment(due=self.DUE))
+        self.state("The lab report is due at 5 PM.")
+        result = self.move_to_friday(due_time="17:00")
+        (proposal,) = result["proposals"]
+        self.assertEqual(proposal["payload"]["due_local"], "2026-11-27T17:00")
+        self.assertIn("(the time you mentioned earlier)", proposal["summary"])
+        self.assertNotEqual(result["outcome"], "clarification")
+
+    def test_an_omitted_time_is_filled_from_the_earlier_statement(self) -> None:
+        """The model need not repeat the time: the server reads it from history."""
+        self.confirm(assignment(due="2026-11-25T13:00:00"))
+        self.state("The lab report is due at 5 PM.")
+        (proposal,) = self.move_to_friday()["proposals"]
+        self.assertEqual(proposal["payload"]["due_local"], "2026-11-27T17:00")
+        self.assertIn("(the time you mentioned earlier)", proposal["summary"])
+
+    def test_a_time_stated_this_turn_is_not_labelled_as_earlier(self) -> None:
+        """Saying the time now needs no provenance note."""
+        self.confirm(assignment(due=self.DUE))
+        self.state("The lab report is due at 5 PM.")
+        result = self.move_to_friday("Move it to Friday at 5 pm.", due_time="17:00")
+        (proposal,) = result["proposals"]
+        self.assertNotIn("mentioned earlier", proposal["summary"])
+
+    def test_a_time_stated_for_another_task_is_not_used(self) -> None:
+        """The essay's 5 PM is not the lab report's."""
+        essay = {**assignment(OTHER_ID, due="2026-11-25T09:00:00"), "title": "Essay"}
+        for arguments in ({}, {"due_time": "17:00"}):
+            with self.subTest(arguments=arguments):
+                self.confirm(assignment(due=self.DUE), essay)
+                self.state("The essay is due at 5 PM.")
+                self.assert_asks(self.move_to_friday(**arguments))
+
+    def test_two_different_earlier_times_for_the_task_ask(self) -> None:
+        """Two different times in one message are not a stated time."""
+        self.confirm(assignment(due=self.DUE))
+        self.state("The lab report is due at 5 PM, or maybe 6 PM.")
+        self.assert_asks(self.move_to_friday(due_time="17:00"))
+        self.assert_asks(self.move_to_friday())
+
+    def test_a_later_message_that_changes_the_time_overrides(self) -> None:
+        """The newest time stated for the task wins."""
+        self.confirm(assignment(due=self.DUE))
+        self.state("The lab report is due at 5 PM.")
+        self.state("Actually the lab report is due at 6 PM.")
+        (proposal,) = self.move_to_friday()["proposals"]
+        self.assertEqual(proposal["payload"]["due_local"], "2026-11-27T18:00")
+
+    def test_an_untied_later_time_cancels_the_earlier_one(self) -> None:
+        """A later "make it 6 pm" might revise this task, so the app asks."""
+        self.confirm(assignment(due=self.DUE))
+        self.state("The lab report is due at 5 PM.")
+        self.state("Make it 6 pm.")
+        self.assert_asks(self.move_to_friday(due_time="17:00"))
+
+    def test_a_time_only_the_assistant_said_is_not_used(self) -> None:
+        """A model's claim in its own reply is not the student's statement."""
+        self.confirm(assignment(due=self.DUE))
+        self.script(say("The lab report is due at 5 PM, I believe."))
+        self.chat("What is the lab report's deadline?")
+        self.assert_asks(self.move_to_friday(due_time="17:00"))
+
+    def test_no_time_ever_given_still_asks(self) -> None:
+        """The `ambiguous-date-answered` flow: only dates in history, so ask."""
+        self.confirm(assignment(due="2026-11-25T13:00:00"))
+        self.assert_asks(
+            self.move_to_friday(
+                "My lab report deadline moved to this Friday.", due_time="13:00"
+            )
+        )
+        self.assert_asks(self.move_to_friday("Friday, I said.", due_time="13:00"))
+
+    def test_spanish_times_are_remembered_with_a_spanish_note(self) -> None:
+        """Both "a las 17:00" and "a las cinco de la tarde" count."""
+        titled = {**assignment(due=self.DUE), "title": "Informe de laboratorio"}
+        for phrase in ("a las 17:00", "a las cinco de la tarde"):
+            with self.subTest(phrase=phrase):
+                client = self.new_client()
+                self.confirm(titled, client=client)
+                self.script(say("Anotado."))
+                self.chat(f"El informe de laboratorio vence {phrase}.", client=client)
+                self.script(
+                    call(
+                        "propose_task_update",
+                        {
+                            "task_id": TASK_ID,
+                            "due_date": "2026-11-27",
+                            "due_time": "17:00",
+                        },
+                    ),
+                    say("Aplícalo."),
+                )
+                response = client.post(
+                    "/api/agent/chat",
+                    data={"message": "Pásalo al viernes.", **WINDOW},
+                    headers={"X-Chat-Language": "es"},
+                )
+                (proposal,) = response.json()["proposals"]
+                self.assertEqual(proposal["payload"]["due_local"], "2026-11-27T17:00")
+                self.assertIn("(la hora que mencionaste antes)", proposal["summary"])
+
+    def test_the_spanish_question_is_kept_when_nothing_was_stated(self) -> None:
+        """Without an earlier time a Spanish student is still asked, in Spanish."""
+        self.confirm(assignment(due=self.DUE))
+        self.script(
+            call(
+                "propose_task_update",
+                {"task_id": TASK_ID, "due_date": "2026-11-27", "due_time": "17:00"},
+            ),
+            say("¿Te sirve?"),
+        )
+        response = self.client.post(
+            "/api/agent/chat",
+            data={"message": "Pásalo al viernes.", **WINDOW},
+            headers={"X-Chat-Language": "es"},
+        )
+        self.assertEqual(response.json()["reply"], "¿A qué hora vence el 2026-11-27?")
+
+
 class StudyHoursTests(AgentHarness):
     """Agent limit changes respect study hours and rest saved through scheduling."""
 
