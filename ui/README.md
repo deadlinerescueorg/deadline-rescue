@@ -22,7 +22,7 @@ The page leads with a one-sentence summary of where the student stands (`src/sum
 
 ## Fonts and themes
 
-Fonts are self-hosted from npm (OFL): Newsreader for headings and Lexend for everything else. Motion is limited to the summary settling in and the drawer opening, both skipped under `prefers-reduced-motion`.
+Fonts are self-hosted from npm (OFL): Newsreader for headings and Lexend for everything else. The banner's canvas shows seven days of scheduled study time starting today in the planning time zone. Its columns grow into place when the plan changes, and the grid responds to pointer movement. Select any day to see its sessions and times. Reduced motion keeps the finished chart still and skips the summary and drawer animations.
 
 Every colour token in `src/style.css` is `light-dark(light, dark)`. **Settings → Appearance** (`src/AppearanceSettings.jsx`) offers a mode (**Match system**, the default, **Light** or **Dark**) and a palette (**Green**, the default, **Blue**, **Purple** or **Pink**), saved in localStorage by `src/theme.js` and applied as `data-theme` and `data-palette` on `<html>`. A palette swaps only the accent and surface tokens; the alert, daybreak and assignment colours stay the same. `public/theme-init.js` is a small same-origin script in `<head>` that applies the saved choice before first paint (no inline script, so a `script-src 'self'` policy allows it). `src/themeContrast.test.js` reads the tokens from the stylesheet and checks WCAG AA contrast for every palette in both modes.
 
