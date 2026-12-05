@@ -90,6 +90,18 @@ _DIGITS: Final = re.compile(
     re.IGNORECASE,
 )
 
+# Wording that makes a stated time unsafe to reuse as the task's local time:
+# alternatives or ranges that share one "pm" ("5 or 6 pm"), negation and doubt
+# ("not due at 5", "maybe", a question), and another time zone ("17:00 UTC").
+_CLOUDED: Final = re.compile(
+    r"\b\d{1,2}(?::\d{2})?\s*(?:or|and|to|o|y|a|-|–|/)\s*\d{1,2}(?::\d{2})?"
+    r"\s*(?:[ap]\.?\s?m\b|h\b)"
+    r"|\b(?:not|never|no|maybe|perhaps|might|probably|nunca|quiz[aá]s?|tal\s+vez"
+    r"|utc|gmt|[ecmp][sd]t|[ecmp]t|bst|cest?|ist|jst)\b|n't\b|\?"
+    r"|\b(?:utc|gmt)\s*[+-]|[+-]\d{2}:?\d{2}\b",
+    re.IGNORECASE,
+)
+
 _HOURS_12: Final = range(1, 13)
 _MINUTES: Final = range(60)
 # From 13:00 on, an hour cannot be a 12-hour time, so "17:00" is plain.
@@ -275,6 +287,8 @@ def stated_time(
         values = clock_values(message.content)
         if not values:
             continue
+        if _CLOUDED.search(message.content):
+            values.append(None)  # the time is hedged, negated or in another zone
         named = _named_tasks(message.content, titles)
         if named == {task_id}:
             distinct = set(values)

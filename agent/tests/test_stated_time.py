@@ -197,6 +197,27 @@ class RememberedTimeTests(unittest.TestCase):
             remembered(said("The lab report is due at 5 PM.", role="assistant"))
         )
 
+    def test_clouded_statements_are_unclear(self) -> None:
+        """Alternatives, negations, doubts and other zones give no time."""
+        for message in (
+            "The lab report is due at 5 or 6 PM.",
+            "The lab report is due at 5-6 pm.",
+            "The lab report is not due at 5 pm.",
+            "The lab report isn't due at 5 pm.",
+            "The lab report is maybe due at 5 pm.",
+            "Is the lab report due at 5 pm?",
+            "The lab report is due at 17:00 UTC.",
+            "The lab report is due at 5 pm PST.",
+            "El informe de laboratorio ya no vence a las 17:00.",
+            "El informe de laboratorio quizás vence a las 17:00.",
+        ):
+            with self.subTest(message=message):
+                titles = {LAB: "Lab report"}
+                if message.startswith("El"):
+                    titles = {LAB: "Informe de laboratorio"}
+                history = [said(message)]
+                self.assertEqual(stated_time(history, LAB, titles, NOW), (None, True))
+
     def test_pasted_multi_line_text_is_not_the_students_own_words(self) -> None:
         """Document text pasted into the chat does not set a deadline time."""
         pasted = "Syllabus\nLab report office hours at 5 PM\n"
