@@ -286,6 +286,94 @@ class PreviewApiTests(unittest.TestCase):
             self.client.get(LATEST_APPROVAL).json()["plan"]["version_id"], version
         )
 
+    def test_slot_options_preserve_duration_and_require_confirmation(self) -> None:
+        """Return clear runs only and save the selected run as a new draft."""
+        self.import_busy()
+        version = self.draft(due="2026-11-25T12:00:00")
+        owner = self.client.cookies[COOKIE_NAME]
+        store = PlanStore(self.plan_path)
+        original = store.get(owner, version)
+        assert original is not None
+        first, second = session_blocks(original.sessions)
+        path = f"/api/scheduling/versions/{version}/slot-options"
+        source = {"task_id": second.task_id, "start": second.start.isoformat()}
+        listing = self.client.post(path, json=source)
+        listing.raise_for_status()
+        self.assertEqual(len(store.history(owner)), 1)
+        options = listing.json()["options"]
+        self.assertNotIn(
+            "2026-11-25T14:30:00Z", [o["session"]["start"] for o in options]
+        )
+        self.assertEqual(len(options), 2)
+        chosen = options[-1]["session"]
+        kept = self.client.post(
+            path,
+            json={**source, "target": chosen["start"], "target_end": chosen["end"]},
+        )
+        kept.raise_for_status()
+        saved = store.get(owner, kept.json()["draft"]["version_id"])
+        assert saved is not None
+        self.assertEqual(
+            session_blocks(saved.sessions),
+            [
+                first,
+                Session(
+                    second.task_id,
+                    datetime.fromisoformat(chosen["start"]),
+                    datetime.fromisoformat(chosen["end"]),
+                ),
+            ],
+        )
+
+    def test_missed_slot_preview_relocates_a_block_and_keeps_the_approval(self) -> None:
+        """Require a missed check-in and keep all work when bumping a block."""
+        self.confirm(
+            {**task(ASSIGNMENT_ID, "2026-11-25T10:00:00"), "minutes": 30},
+            {**task(OUTSIDE_ID, "2026-11-25T11:00:00"), "minutes": 30},
+        )
+        planned = self.client.post("/api/scheduling/preview", json=PREVIEW).json()
+        version = planned["version_id"]
+        path = f"/api/scheduling/versions/{version}"
+        self.client.post(path + "/approve").raise_for_status()
+        old, other = planned["result"]["sessions"]
+        source = {"task_id": old["task_id"], "start": old["start"], "recover": True}
+        now = datetime.fromisoformat(old["end"])
+        with patch.dict(app.dependency_overrides, {planning_time: lambda: now}):
+            self.assertEqual(
+                self.client.post(path + "/slot-options", json=source).status_code, 409
+            )
+            self.client.post(
+                path + "/checkins",
+                json={
+                    "task_id": old["task_id"],
+                    "start": old["start"],
+                    "outcome": "missed",
+                },
+            ).raise_for_status()
+            listing = self.client.post(path + "/slot-options", json=source)
+            listing.raise_for_status()
+            choice = next(
+                option for option in listing.json()["options"] if option["relocation"]
+            )
+            self.assertEqual(choice["relocation"]["previous"], other)
+            saved = self.client.post(
+                path + "/slot-options",
+                json={
+                    **source,
+                    "target": choice["session"]["start"],
+                    "target_end": choice["session"]["end"],
+                    "relocated_to": choice["relocation"]["current"]["start"],
+                },
+            )
+            saved.raise_for_status()
+            self.assertEqual(
+                saved.json()["draft"]["result"]["sessions"],
+                [choice["session"], choice["relocation"]["current"]],
+            )
+            self.assertEqual(
+                self.client.get(LATEST_APPROVAL).json()["plan"]["version_id"], version
+            )
+
     def test_move_checks_ownership_source_and_current_inputs(self) -> None:
         """Use an exact session from a current version owned by this workspace."""
         version = self.draft(due="2026-11-26T12:00:00")

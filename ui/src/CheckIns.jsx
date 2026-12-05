@@ -100,6 +100,7 @@ function resultText(receipt) {
  * @param {boolean} [props.disabled] Lock the buttons (another request runs).
  * @param {(receipt: object) => Promise<void>|void} [props.onChecked] Called
  *   after the server stored an answer, so the page can update its progress.
+ * @param {Function} [props.onRecover] Inspect options for a missed session.
  * @param {() => void} props.onReplan Start "Fit the rest into my week".
  * @param {object|null} [props.timer] The focus timer, if one exists.
  * @param {(block: object) => void} [props.onStart] Start timing a session;
@@ -118,6 +119,7 @@ export default function CheckIns({
   disabled = false,
   onChecked = () => {},
   onReplan,
+  onRecover,
   timer = null,
   onStart,
   onReturn = () => {},
@@ -228,6 +230,16 @@ export default function CheckIns({
           >
             {t("checkIns.replan")}
           </button>
+          {onRecover && result.receipt?.outcome === "missed" && (
+            <button
+              type="button"
+              className="secondary"
+              disabled={locked}
+              onClick={() => onRecover(result.receipt)}
+            >
+              {t("deadlineMap.recover")}
+            </button>
+          )}
         </p>
       )}
       {error && (

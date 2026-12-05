@@ -32,6 +32,7 @@ import {
   requestJson,
   saveCalendar,
 } from "./api.js";
+import DeadlineMap from "./DeadlineMap.jsx";
 import FocusSession from "./FocusSession.jsx";
 import {
   finishTimer,
@@ -49,6 +50,8 @@ import {
   checkInKey,
   cleanTitle,
   durationWords,
+  localDay,
+  mergeSessions,
   plannedMinutes,
   studyDays,
 } from "./plan.js";
@@ -194,6 +197,13 @@ export default function ScheduleDraft({
   // produces a new draft, so the initial value is the only one needed.
   const [draft, setDraft] = useState(initialDraft);
   // The draft on screen was made with "allow this once" for rest time.
+  const [mapTask, setMapTask] = useState(null);
+  const [calendarFocus, setCalendarFocus] = useState(null);
+  const [slotSource, setSlotSource] = useState(null);
+  const [savedSlotVersion, setSavedSlotVersion] = useState(null);
+  const [slotSaving, setSlotSaving] = useState(false);
+  const mapHeading = useRef(null);
+  const calendar = useRef(null);
   const [restOnce, setRestOnce] = useState(false);
   const [approvedVersion, setApprovedVersion] = useState(null);
   const [pending, setPending] = useState(null);
@@ -235,6 +245,7 @@ export default function ScheduleDraft({
   }, [lang, draftVersion]);
   const plan = draft ?? restoredPlan;
   const version = plan?.version_id;
+  const currentSlot = slotSource?.version === version ? slotSource : null;
   const versionPath = version
     ? `/api/scheduling/versions/${encodeURIComponent(version)}`
     : null;
@@ -391,8 +402,8 @@ export default function ScheduleDraft({
 
   // Let the page lock other edits while a request here is in flight.
   useEffect(() => {
-    onBusy(pending !== null);
-  }, [pending, onBusy]);
+    onBusy(pending !== null || slotSaving);
+  }, [pending, slotSaving, onBusy]);
   useEffect(() => () => onBusy(false), [onBusy]);
 
   // The Approve button disappears on approval; keep focus nearby.
@@ -514,7 +525,11 @@ export default function ScheduleDraft({
 
   // Let the summary at the top start a plan with the same request.
   const planningDisabled =
-    disabled || pending !== null || !startDate || !timeZone.trim();
+    disabled ||
+    pending !== null ||
+    slotSaving ||
+    !startDate ||
+    !timeZone.trim();
   const generate = () => schedule(previousVersion ? "replan" : "generate");
   useEffect(() => {
     if (!controlsRef) return;
@@ -536,6 +551,47 @@ export default function ScheduleDraft({
     setApprovedVersion(null);
     onTriage(preview.result.status === "triage");
     onDraftVersion(preview.version_id, preview.history_entry);
+  }
+
+  function showDay(instant, scroll = false) {
+    if (!instant) return;
+    setCalendarFocus((current) => ({
+      day: localDay(instant, plan.timezone),
+      revision: (current?.revision ?? 0) + 1,
+    }));
+    if (scroll) calendar.current?.scrollIntoView?.({ block: "start" });
+  }
+
+  function selectMapTask(task) {
+    if (slotSaving) return;
+    setMapTask(task.id);
+    setSlotSource(null);
+    const study = mergeSessions(sessions).filter(
+      (block) => block.task_id === task.id,
+    );
+    showDay(
+      study.find((block) => Date.parse(block.start) >= now.getTime())?.start ??
+        study[0]?.start,
+    );
+  }
+
+  function selectSlotSource(source) {
+    setSlotSource(source && { ...source, version });
+  }
+
+  function startRecovery(block) {
+    setMapTask(block.task_id);
+    selectSlotSource({ block, recover: true });
+    mapHeading.current?.focus();
+  }
+
+  function saveSlot(preview, target, taskId) {
+    setMapTask(taskId);
+    setSlotSource(null);
+    setSavedSlotVersion(preview.version_id);
+    showDay(target);
+    saveMove(preview);
+    mapHeading.current?.focus();
   }
 
   function approve() {
@@ -561,7 +617,7 @@ export default function ScheduleDraft({
     );
   }
 
-  const locked = disabled || pending !== null;
+  const locked = disabled || pending !== null || slotSaving;
   let draftStatus = approved
     ? approvalSummary(
         sessions ?? [],
@@ -792,6 +848,7 @@ export default function ScheduleDraft({
           disabled={locked}
           onChecked={listChecked}
           onReplan={() => schedule("replan")}
+          onRecover={!unfit ? startRecovery : undefined}
           timer={timer}
           onStart={startFocus}
           onReturn={showFocus}
@@ -814,19 +871,52 @@ export default function ScheduleDraft({
           so a language switch loads it afresh. */}
       {plan && <WeeklyRecap key={lang} />}
       {plan && (
-        <WeeklySchedule
-          startDate={plan.start_date}
-          timeZone={plan.timezone}
-          tasks={calendarTasks}
-          busy={busy}
-          sessions={sessions ?? []}
-          changes={draft?.changes}
-          awaiting={awaiting}
-          now={now}
-          requestMove={versionPath && !stale ? requestMove : undefined}
-          moveDisabled={locked}
-          onMoveSaved={saveMove}
-        />
+        <>
+          <DeadlineMap
+            tasks={tasks}
+            sessions={sessions ?? NO_LIST}
+            startDate={plan.start_date}
+            timeZone={plan.timezone}
+            now={now}
+            versionPath={versionPath}
+            disabled={locked}
+            canFind={Boolean(versionPath && !stale)}
+            missed={
+              approved && !unfit
+                ? checkIns.filter((entry) => entry.outcome === "missed")
+                : NO_LIST
+            }
+            selected={mapTask}
+            onSelect={selectMapTask}
+            onShow={(instant) => showDay(instant, true)}
+            source={currentSlot}
+            onSource={selectSlotSource}
+            onSaved={saveSlot}
+            onSaving={setSlotSaving}
+            headingRef={mapHeading}
+          />
+          {version && savedSlotVersion === version && (
+            <p role="status">{t("deadlineMap.status")}</p>
+          )}
+          <div ref={calendar}>
+            <WeeklySchedule
+              key={calendarFocus?.revision ?? 0}
+              initialDay={calendarFocus?.day}
+              highlightedTask={mapTask}
+              startDate={plan.start_date}
+              timeZone={plan.timezone}
+              tasks={calendarTasks}
+              busy={busy}
+              sessions={sessions ?? []}
+              changes={draft?.changes}
+              awaiting={awaiting}
+              now={now}
+              requestMove={versionPath && !stale ? requestMove : undefined}
+              moveDisabled={locked}
+              onMoveSaved={saveMove}
+            />
+          </div>
+        </>
       )}
     </div>
   );

@@ -201,9 +201,15 @@ export default function WeeklySchedule({
   requestMove,
   moveDisabled,
   onMoveSaved,
+  highlightedTask,
+  initialDay,
 }) {
   const { t } = useI18n();
-  const [week, setWeek] = useState(0);
+  const [week, setWeek] = useState(() =>
+    initialDay && weekDays(startDate, 1).some(({ key }) => key === initialDay)
+      ? 1
+      : 0,
+  );
   const [selection, setSelection] = useState(null);
   const [movedDay, setMovedDay] = useState(null);
   const titleId = useId();
@@ -222,6 +228,12 @@ export default function WeeklySchedule({
     changes,
     awaiting,
   });
+  for (const { items } of columns) {
+    for (const item of items) {
+      if (item.kind === "study")
+        item.highlighted = item.block.task_id === highlightedTask;
+    }
+  }
   const empty = columns.every(
     (day) => !day.items.some((i) => i.kind === "study"),
   );
@@ -297,7 +309,7 @@ export default function WeeklySchedule({
       {agenda ? (
         <Agenda
           key={`${week}:${movedDay?.version ?? ""}`}
-          initialDay={movedDay?.day}
+          initialDay={movedDay?.day ?? initialDay}
           columns={columns}
           timeZone={timeZone}
           byTask={byTask}
@@ -592,6 +604,7 @@ function StudyBlock({
   let className = asRow ? "agenda-block" : "grid-block";
   const draggable = Boolean(onMove && !asRow);
   if (onMove) className += " can-move";
+  if (item.highlighted) className += " assignment-highlight";
   if (minutes <= 30 && !asRow) className += " short";
   if (moved.length) className += " moved";
   else if (isNew) className += " added";

@@ -30,6 +30,8 @@ _EN: Final[dict[str, str]] = {
         "Replan to move your remaining work."
     ),
     "move_same_time": "Choose a different start time.",
+    "slot_unavailable": "That slot is no longer available. Find new times.",
+    "recovery_unavailable": "Choose a missed session from your latest approved plan.",
     "reimport": (
         "Reimport these calendars for the selected date and time zone: {sources}"
     ),
@@ -79,6 +81,8 @@ _ES: Final[dict[str, str]] = {
         "mover el trabajo pendiente."
     ),
     "move_same_time": "Elige otra hora de inicio.",
+    "slot_unavailable": "Ese horario ya no está disponible. Busca otros horarios.",
+    "recovery_unavailable": "Elige una sesión perdida del último plan aprobado.",
     "reimport": (
         "Vuelve a importar estos calendarios para la fecha y la zona horaria que "
         "elegiste: {sources}"

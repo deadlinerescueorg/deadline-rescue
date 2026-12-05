@@ -135,6 +135,7 @@ from .plan_store import (
 from .recap import Recap, build_recap
 from .reminders import REMINDER_CHOICES
 from .replan import PlanDiff, ReplanResult, plan_changes, replan_schedule
+from .slot_options import SlotOption, option_sessions, slot_options
 from .solver import SolveResult, SolveStatus, solve_schedule
 from .texts_errors import SCHEDULING_ERRORS
 from .validation import TaskShortfall, ViolationCode, task_shortfalls, validate_schedule
@@ -908,6 +909,112 @@ def move_session(version_id: str, body: MoveRequest, ctx: Planning) -> MovePrevi
     changes = plan_changes(previous.sessions, candidate, request.now)
     moved = ReplanResult(result, request.completed_sessions, changes)
     return MovePreview(draft=_draft_response(plan.adapted, solved, ctx, moved).preview)
+
+
+class SlotOptionsRequest(BaseModel):
+    """Find alternatives for a displayed session or a stored missed check-in."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: Short
+    start: AwareDatetime
+    recover: bool = False
+    target: AwareDatetime | None = None
+    target_end: AwareDatetime | None = None
+    relocated_to: AwareDatetime | None = None
+
+
+@dataclass(frozen=True)
+class SlotOptionsResponse:
+    """Read-only alternatives or the draft saved after a choice."""
+
+    options: tuple[SlotOption, ...] = ()
+    draft: SchedulePreview | None = None
+
+
+@router.post("/versions/{version_id}/slot-options")
+def choose_slot(
+    version_id: str, body: SlotOptionsRequest, ctx: Planning
+) -> SlotOptionsResponse:
+    """Find or confirm a validated new time for one study session."""
+    load_version = _owned_version if body.recover else current_version
+    previous = load_version(ctx.owner, version_id, ctx.store)
+    try:
+        start = as_utc(body.start)
+        target = as_utc(body.target) if body.target is not None else None
+        target_end = as_utc(body.target_end) if body.target_end is not None else None
+        relocated_to = (
+            as_utc(body.relocated_to) if body.relocated_to is not None else None
+        )
+    except (OverflowError, ValueError) as error:
+        raise LocalizedHTTPException(
+            422, SCHEDULING_ERRORS, "bad_session_start"
+        ) from error
+    source = next(
+        (
+            block
+            for block in session_blocks(previous.sessions)
+            if block.task_id == body.task_id and block.start == start
+        ),
+        None,
+    )
+    if source is None:
+        raise LocalizedHTTPException(422, SCHEDULING_ERRORS, "session_not_in_plan")
+    if body.recover:
+        latest = ctx.store.latest_approved(ctx.owner)
+        if (
+            source.end > ctx.now
+            or latest is None
+            or latest.version_id != version_id
+            or not any(
+                checkin.task_id == source.task_id
+                and checkin.start == source.start
+                and checkin.outcome == "missed"
+                for checkin in ctx.store.checkins(ctx.owner, version_id)
+            )
+        ):
+            raise LocalizedHTTPException(409, SCHEDULING_ERRORS, "recovery_unavailable")
+    elif source.start < ctx.now:
+        raise LocalizedHTTPException(409, SCHEDULING_ERRORS, "move_source_unavailable")
+    anchor = PreviewRequest(
+        start_date=previous.request.start_date,
+        timezone=previous.request.timezone,
+        allow_rest_once=previous.request.rest_allowed_once,
+    )
+    solved = SolvedInputs(planning_inputs(ctx.owner), ctx.store.constraints(ctx.owner))
+    plan = replan_from(ctx.owner, previous, solved, anchor, ctx.now)
+    request = plan.adapted.request
+    with _what_if_slot(ctx.owner):
+        options = slot_options(request, previous.sessions, source, recover=body.recover)
+    if target is None:
+        return SlotOptionsResponse(options)
+    chosen = next(
+        (
+            option
+            for option in options
+            if option.session.start == target
+            and option.session.end == target_end
+            and (option.relocation.current.start if option.relocation else None)
+            == relocated_to
+        ),
+        None,
+    )
+    if chosen is None:
+        raise LocalizedHTTPException(409, SCHEDULING_ERRORS, "slot_unavailable")
+
+    sessions = option_sessions(previous.sessions, source, chosen, request.now)
+    shortfalls = task_shortfalls(request, sessions)
+    result = SolveResult(
+        SolveStatus.TRIAGE if shortfalls else SolveStatus.FEASIBLE,
+        "SLOT_CHOICE",
+        sessions,
+        shortfalls=shortfalls,
+    )
+    changes = plan_changes(previous.sessions, sessions, request.now)
+    outcome = ReplanResult(result, request.completed_sessions, changes)
+    return SlotOptionsResponse(
+        draft=_draft_response(plan.adapted, solved, ctx, outcome).preview
+    )
 
 
 class ConstraintsRecord(StudentConstraints):
