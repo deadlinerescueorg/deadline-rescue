@@ -2185,6 +2185,63 @@ a.button:hover {
 
 /* ---------- "What if" preview ---------- */
 
+.live-whatif {
+  margin: 0.7rem 0 1rem;
+}
+
+.live-whatif__editor {
+  margin-top: 0.75rem;
+  padding: clamp(0.8rem, 2vw, 1.1rem);
+  background: var(--fog);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.live-whatif__controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.8rem 1.25rem;
+  align-items: start;
+}
+
+.live-whatif__controls label {
+  margin: 0;
+}
+
+.live-whatif__label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.65rem;
+  flex-wrap: wrap;
+}
+
+.live-whatif__label output {
+  color: var(--pine);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.live-whatif .whatif__result {
+  max-width: none;
+}
+
+.live-whatif .weekly-schedule {
+  margin-top: 1rem;
+  color: var(--ink);
+}
+
+.live-whatif .weekly-schedule__range {
+  min-width: 0;
+  font-size: 0.88rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .live-whatif .whatif__result {
+    animation: settle 220ms ease-out both;
+  }
+}
+
 .whatif {
   margin: 0.75rem 0;
 }

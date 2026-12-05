@@ -32,7 +32,7 @@ import { durationShort, zoneName } from "./plan.js";
 import { isoToZonedLocal, newId, zonedToIso } from "./time.js";
 
 export const CONSTRAINTS = "/api/scheduling/constraints";
-const MAX_BLOCKED = 50;
+export const MAX_BLOCKED = 50;
 const STEP = 30;
 
 /** Slider range for the daily limit, in minutes (1 to 12 hours). */
