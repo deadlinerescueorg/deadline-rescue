@@ -995,7 +995,7 @@ class ReviewRegressionTests(AgentHarness):
         response = self.client.post(
             "/api/agent/chat",
             data={
-                "message": "Move it",
+                "message": "Move it to 5 pm",
                 "start_date": "2026-11-25",
                 "timezone": "Europe/London",
             },
@@ -1950,8 +1950,9 @@ class RememberedDeadlineTimeTests(AgentHarness):
         """Two different times in one message are not a stated time."""
         self.confirm(assignment(due=self.DUE))
         self.state("The lab report is due at 5 PM, or maybe 6 PM.")
-        self.assert_asks(self.move_to_friday(due_time="17:00"))
-        self.assert_asks(self.move_to_friday())
+        for arguments in ({"due_time": "17:00"}, {"due_time": "18:00"}, {}):
+            with self.subTest(arguments=arguments):
+                self.assert_asks(self.move_to_friday(**arguments))
 
     def test_a_later_message_that_changes_the_time_overrides(self) -> None:
         """The newest time stated for the task wins."""
@@ -1966,7 +1967,9 @@ class RememberedDeadlineTimeTests(AgentHarness):
         self.confirm(assignment(due=self.DUE))
         self.state("The lab report is due at 5 PM.")
         self.state("Make it 6 pm.")
-        self.assert_asks(self.move_to_friday(due_time="17:00"))
+        for time_of_day in ("17:00", "18:00"):
+            with self.subTest(time_of_day=time_of_day):
+                self.assert_asks(self.move_to_friday(due_time=time_of_day))
 
     def test_a_time_only_the_assistant_said_is_not_used(self) -> None:
         """A model's claim in its own reply is not the student's statement."""
@@ -1974,6 +1977,12 @@ class RememberedDeadlineTimeTests(AgentHarness):
         self.script(say("The lab report is due at 5 PM, I believe."))
         self.chat("What is the lab report's deadline?")
         self.assert_asks(self.move_to_friday(due_time="17:00"))
+
+    def test_a_model_time_that_contradicts_the_student_asks(self) -> None:
+        """The student said 5 PM; a different time from the model is a guess."""
+        self.confirm(assignment(due=self.DUE))
+        self.state("The lab report is due at 5 PM.")
+        self.assert_asks(self.move_to_friday(due_time="18:00"))
 
     def test_no_time_ever_given_still_asks(self) -> None:
         """The `ambiguous-date-answered` flow: only dates in history, so ask."""

@@ -76,7 +76,7 @@ from .sources import (
     stored_text,
     validate_quote,
 )
-from .stated_time import CLOCK_TIME, RECENT_MESSAGES, remembered_time
+from .stated_time import CLOCK_TIME, RECENT_MESSAGES, stated_time
 
 logger = logging.getLogger(__name__)
 
@@ -1051,11 +1051,13 @@ def propose_progress(ctx: ToolContext, args: ProgressArgs) -> str:
     )
 
 
-def _remembered_time(ctx: ToolContext, task: Mapping[str, Any]) -> time | None:
-    """The time the student stated in an earlier turn about this task, if clear.
+def _remembered_time(
+    ctx: ToolContext, task: Mapping[str, Any]
+) -> tuple[time | None, bool]:
+    """The time the student stated earlier about this task, and if it is unclear.
 
     Read from the stored chat (this turn's own message excluded) by
-    :func:`~agent.stated_time.remembered_time`, never from what the model says
+    :func:`~agent.stated_time.stated_time`, never from what the model says
     the student said.
     """
     history = [
@@ -1064,7 +1066,7 @@ def _remembered_time(ctx: ToolContext, task: Mapping[str, Any]) -> time | None:
         if m.turn != ctx.turn
     ]
     titles = {t["id"]: t["title"] for t in planning_inputs(ctx.owner)["tasks"]}
-    return remembered_time(history, task["id"], titles, ctx.now)
+    return stated_time(history, task["id"], titles, ctx.now)
 
 
 def _stated_due_time(
@@ -1081,7 +1083,7 @@ def _stated_due_time(
     """
     if CLOCK_TIME.search(ctx.message) is not None:
         return due_time, False
-    remembered = _remembered_time(ctx, task)
+    remembered, unclear = _remembered_time(ctx, task)
     if due_time is None:
         return remembered, remembered is not None
     if remembered is not None and (remembered.hour, remembered.minute) == (
@@ -1089,6 +1091,10 @@ def _stated_due_time(
         due_time.minute,
     ):
         return due_time, True
+    if remembered is not None or unclear:
+        # The student said a different time, or said something that cannot be
+        # told apart, so the model's time is a guess: ask.
+        return None, False
     old = datetime.fromisoformat(task["due"]).astimezone(ZoneInfo(task["timezone"]))
     copied = (old.hour, old.minute) == (due_time.hour, due_time.minute)
     return (None if copied else due_time), False

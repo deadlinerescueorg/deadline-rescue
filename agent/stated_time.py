@@ -28,7 +28,13 @@ from typing import Final
 
 from .memory import ChatMessage
 
-__all__ = ["CLOCK_TIME", "RECENT_MESSAGES", "clock_values", "remembered_time"]
+__all__ = [
+    "CLOCK_TIME",
+    "RECENT_MESSAGES",
+    "clock_values",
+    "remembered_time",
+    "stated_time",
+]
 
 # How many of the latest stored messages are read: the same window the model
 # is shown as chat history (``loop.HISTORY_MESSAGES``).
@@ -66,7 +72,7 @@ CLOCK_TIME: Final = re.compile(
 
 # How each kind of mention is read, matched at the mention's first character.
 _SPANISH: Final = re.compile(
-    rf"(?:a\s+)?las?\s+(?P<h>\d{{1,2}}|{_SPANISH_WORDS})\b(?::(?P<m>\d{{2}}))?"
+    rf"(?P<a>a\s+)?las?\s+(?P<h>\d{{1,2}}|{_SPANISH_WORDS})\b(?::(?P<m>\d{{2}}))?"
     r"(?:\s*h(?:rs?)?\b)?"
     r"(?:\s+de\s+la\s+(?P<part>ma[ñn]ana|tarde|noche|madrugada))?",
     re.IGNORECASE,
@@ -134,7 +140,12 @@ def _read_spanish(m: re.Match[str]) -> time | None:
     minute = int(m["m"] or 0)
     if m["part"]:
         return _part_of_day(hour, minute, m["part"])
-    return _twenty_four_hour(word, minute) if word.isdigit() else None
+    # Without a part of day only "a las 17" or "las 17:00" is a time: "las 20
+    # páginas" is a count.
+    # CLOCK_TIME starts its match at "las", so look back for the "a".
+    after_a = re.search(r"\ba\s+$", m.string[: m.start()], re.IGNORECASE)
+    plain = word.isdigit() and (after_a or m["m"] or m["a"])
+    return _twenty_four_hour(word, minute) if plain else None
 
 
 def _read_noon_midnight(m: re.Match[str]) -> time | None:
@@ -156,7 +167,8 @@ def _read_digits(m: re.Match[str]) -> time | None:
     meridiem = m["ap"] or m["ap2"]
     if meridiem:
         return _twelve_hour(int(digits), minute, pm=meridiem.lower() == "p")
-    return _twenty_four_hour(digits, minute)
+    # "15 h" or "20 hrs" is a duration; only "17:00" is a plain 24-hour time.
+    return _twenty_four_hour(digits, minute) if m["m"] else None
 
 
 _Reader = Callable[[re.Match[str]], time | None]
@@ -169,10 +181,15 @@ _READERS: Final[tuple[tuple[re.Pattern[str], _Reader], ...]] = (
 
 
 def _read(text: str, start: int) -> time | None:
-    """Read the clock time that begins at ``start``; None if it could be two."""
+    """Read the clock time that begins at ``start``; None if it could be two.
+
+    Midnight is unreadable too: "due at midnight" usually means the end of the
+    day, which a bare 00:00 on the same date would put a day early.
+    """
     for pattern, reader in _READERS:
         if match := pattern.match(text, start):
-            return reader(match)
+            value = reader(match)
+            return None if value == time(0) else value
     return None
 
 
@@ -230,9 +247,30 @@ def remembered_time(
     message is tied to a task. Returns None unless the student's latest
     statement about this task's time is clear (see the module docstring).
     """
+    return stated_time(history, task_id, titles, now)[0]
+
+
+def stated_time(
+    history: Sequence[ChatMessage],
+    task_id: str,
+    titles: Mapping[str, str],
+    now: datetime,
+) -> tuple[time | None, bool]:
+    """Return the remembered time and whether the history left it unclear.
+
+    "Unclear" means the latest recent statement that could be about this task's
+    time was ambiguous: a model-supplied time cannot be checked against it.
+    """
     remembered: time | None = None
+    unclear = False
     for message in history[-RECENT_MESSAGES:]:
-        if message.role != "user" or now - message.created > MAX_AGE:
+        # A multi-line message is usually pasted document text (see
+        # ``loop._pasted_note``), not the student's own words.
+        if (
+            message.role != "user"
+            or "\n" in message.content
+            or now - message.created > MAX_AGE
+        ):
             continue
         values = clock_values(message.content)
         if not values:
@@ -242,6 +280,8 @@ def remembered_time(
             distinct = set(values)
             clear = len(distinct) == 1 and None not in distinct
             remembered = values[0] if clear else None
+            unclear = not clear
         elif task_id in named or not named:
             remembered = None
-    return remembered
+            unclear = True
+    return remembered, unclear

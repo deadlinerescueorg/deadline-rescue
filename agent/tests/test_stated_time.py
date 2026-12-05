@@ -4,7 +4,7 @@ import unittest
 from datetime import UTC, datetime, time, timedelta
 
 from agent.memory import ChatMessage, Role
-from agent.stated_time import clock_values, remembered_time
+from agent.stated_time import clock_values, remembered_time, stated_time
 
 NOW = datetime(2026, 11, 25, 14, tzinfo=UTC)
 LAB = "fd24e7ba-1d9c-4c55-bfa9-c8042ee23a01"
@@ -33,12 +33,10 @@ class ClockValueTests(unittest.TestCase):
             "due at 5 pm": time(17),
             "due at 5:30pm": time(17, 30),
             "due at 5 p.m.": time(17),
-            "due at 12 am": time(0),
             "due at 12 pm": time(12),
             "due at 17:00": time(17),
             "due at 07:15": time(7, 15),
             "due at noon": time(12),
-            "due at midnight": time(0),
             "due at five p.m.": time(17),
             "vence a las 17:00": time(17),
             "vence a las 17": time(17),
@@ -48,9 +46,7 @@ class ClockValueTests(unittest.TestCase):
             "vence a las 9 de la noche": time(21),
             "vence a las nueve de la mañana": time(9),
             "vence a la una de la tarde": time(13),
-            "vence a las 12 de la noche": time(0),
             "vence al mediodía": time(12),
-            "vence a medianoche": time(0),
             "vence a las 5:30 de la tarde": time(17, 30),
         }
         for phrase, expected in cases.items():
@@ -66,6 +62,16 @@ class ClockValueTests(unittest.TestCase):
             "vence a las 5",
             "vence a las cinco",
             "vence a las 5 h",
+            # Midnight usually means the end of the day, so it is not a value.
+            "due at midnight",
+            "due at 12 am",
+            "due at 00:00",
+            "vence a medianoche",
+            "vence a las 12 de la noche",
+            # Durations and counts that look like a 24-hour time.
+            "it will take about 15 h",
+            "I need 20 hrs",
+            "me faltan las 20 páginas",
         ):
             with self.subTest(phrase=phrase):
                 self.assertEqual(clock_values(phrase), [None])
@@ -191,6 +197,11 @@ class RememberedTimeTests(unittest.TestCase):
             remembered(said("The lab report is due at 5 PM.", role="assistant"))
         )
 
+    def test_pasted_multi_line_text_is_not_the_students_own_words(self) -> None:
+        """Document text pasted into the chat does not set a deadline time."""
+        pasted = "Syllabus\nLab report office hours at 5 PM\n"
+        self.assertIsNone(remembered(said(pasted)))
+
     def test_old_messages_are_not_used(self) -> None:
         """A time from more than a day ago is not "recent"."""
         self.assertIsNone(
@@ -214,6 +225,15 @@ class RememberedTimeTests(unittest.TestCase):
                 self.assertEqual(
                     remembered_time([said(message)], LAB, titles, NOW), time(17)
                 )
+
+    def test_unclear_history_is_reported_as_unclear(self) -> None:
+        """An ambiguous statement is unclear; a clear one or none is not."""
+        titles = TITLES
+        unclear = [said("The lab report is due at 5 PM or 6 PM.")]
+        clear = [said("The lab report is due at 5 PM.")]
+        self.assertEqual(stated_time(unclear, LAB, titles, NOW), (None, True))
+        self.assertEqual(stated_time(clear, LAB, titles, NOW), (time(17), False))
+        self.assertEqual(stated_time([], LAB, titles, NOW), (None, False))
 
     def test_no_history_remembers_nothing(self) -> None:
         """A fresh conversation has no earlier time."""
