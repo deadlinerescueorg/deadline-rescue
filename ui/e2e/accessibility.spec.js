@@ -22,6 +22,18 @@ test.beforeEach(async ({ page }) => {
  * @param {import("@playwright/test").Page} page
  */
 async function expectNoSeriousViolations(page) {
+  // Entrance animations (the hero "settle" fades text in from opacity 0) would
+  // make axe measure contrast mid-fade, so check the settled page.
+  // Looping indicators never finish, so only wait for finite animations.
+  await page.waitForFunction(() =>
+    document
+      .getAnimations()
+      .every(
+        (a) =>
+          a.playState !== "running" ||
+          a.effect?.getTiming().iterations === Infinity,
+      ),
+  );
   const { violations } = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"])
     .analyze();
