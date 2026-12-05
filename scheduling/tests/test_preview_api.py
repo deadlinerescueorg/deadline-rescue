@@ -3,6 +3,8 @@
 import os
 import tempfile
 import unittest
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,6 +19,7 @@ from intake.api import COOKIE_NAME
 from intake.tests.inline_sandbox import use_inline_sandbox
 from scheduling.api import app, planning_time
 from scheduling.checkins import session_blocks
+from scheduling.constraints import StudentConstraints
 from scheduling.models import Session, TimeInterval
 from scheduling.plan_store import PlanStore
 from scheduling.solver import SolveResult, SolveStatus
@@ -373,6 +376,294 @@ class PreviewApiTests(unittest.TestCase):
             self.assertEqual(
                 self.client.get(LATEST_APPROVAL).json()["plan"]["version_id"], version
             )
+
+    def test_pins_survive_replanning_and_report_a_busy_time_conflict(self) -> None:
+        """Hold every half-hour in a pinned run until the student releases it."""
+        version = self.draft(due="2026-11-26T17:00:00")
+        owner = self.client.cookies[COOKIE_NAME]
+        store = PlanStore(self.plan_path)
+        original = store.get(owner, version)
+        assert original is not None
+        source = session_blocks(original.sessions)[0]
+        pin = {
+            "version_id": version,
+            "task_id": source.task_id,
+            "start": source.start.isoformat(),
+            "enabled": True,
+        }
+        endpoint = "/api/scheduling/pins"
+        self.client.put(endpoint, json=pin).raise_for_status()
+        self.assertEqual(len(self.client.get(endpoint).json()["pins"]), 1)
+        self.assertEqual(len(store.history(owner)), 1)
+        with TestClient(app) as another:
+            self.assertEqual(another.get(endpoint).json()["pins"], [])
+            self.assertEqual(another.put(endpoint, json=pin).status_code, 404)
+
+        replan = f"/api/scheduling/versions/{version}/replan"
+        revised = self.client.post(replan, json=PREVIEW)
+        revised.raise_for_status()
+        stored = store.get(owner, revised.json()["version_id"])
+        assert stored is not None
+        self.assertIn(source, session_blocks(stored.sessions))
+
+        self.import_busy_at(source)
+        result = self.client.post(replan, json=PREVIEW).json()
+        self.assertIsNone(result["version_id"])
+        self.assertEqual(result["result"]["solver_status"], "PIN_CONFLICT")
+        self.assertTrue(
+            any(
+                issue["task_id"] == source.task_id
+                and issue["code"] == "busy"
+                and datetime.fromisoformat(issue["session"]["start"]) == source.start
+                for issue in result["result"]["violations"]
+            )
+        )
+        self.client.put(endpoint, json={**pin, "enabled": False}).raise_for_status()
+        self.assertEqual(self.client.get(endpoint).json()["pins"], [])
+        self.assertTrue(self.client.post(replan, json=PREVIEW).json()["version_id"])
+
+    def test_preview_link_orders_the_work_and_leaves_workspace_unchanged(self) -> None:
+        """Review a plan respecting the proposed step order before saving links."""
+        self.confirm(
+            {**task(ASSIGNMENT_ID, "2026-11-26T17:00:00"), "minutes": 30},
+            {**task(OUTSIDE_ID, "2026-11-25T12:00:00"), "minutes": 30},
+        )
+        preview = self.client.post("/api/scheduling/preview", json=PREVIEW).json()
+        version = preview["version_id"]
+        path = f"/api/scheduling/versions/{version}"
+        endpoint = path + "/preview-link"
+        link = {"earlier": ASSIGNMENT_ID, "later": OUTSIDE_ID}
+        before = self.client.get("/api/intake/workspace").json()
+        response = self.client.post(endpoint, json=link)
+        response.raise_for_status()
+        answer = response.json()
+        proposal = answer["preview"]
+        self.assertEqual(proposal["status"], "fits")
+        self.assertEqual(
+            [row["task_id"] for row in proposal["sessions"]],
+            [ASSIGNMENT_ID, OUTSIDE_ID],
+        )
+        self.assertLessEqual(
+            proposal["sessions"][0]["end"], proposal["sessions"][1]["start"]
+        )
+        self.assertEqual(self.client.get("/api/intake/workspace").json(), before)
+        pinned = preview["result"]["sessions"][-1]
+        pin = {
+            "version_id": version,
+            "task_id": pinned["task_id"],
+            "start": pinned["start"],
+            "enabled": True,
+        }
+        pins = "/api/scheduling/pins"
+        self.client.put(pins, json=pin).raise_for_status()
+        confirm = {**link, "revision": answer["revision"], "status": "fits"}
+        applied = path + "/apply-link"
+        self.assertEqual(self.client.post(applied, json=confirm).status_code, 409)
+        self.assertEqual(
+            self.client.get("/api/intake/workspace").json()["tasks"], before["tasks"]
+        )
+        self.client.put(pins, json={**pin, "enabled": False}).raise_for_status()
+        response = self.client.post(applied, json=confirm)
+        response.raise_for_status()
+        self.assertEqual(response.json(), "fits")
+        updated = self.client.get("/api/intake/workspace").json()["tasks"]
+        self.assertEqual(
+            next(row for row in updated if row["id"] == OUTSIDE_ID)["prerequisites"],
+            [ASSIGNMENT_ID],
+        )
+        reverse = {"earlier": OUTSIDE_ID, "later": ASSIGNMENT_ID}
+        self.assertEqual(self.client.post(endpoint, json=reverse).status_code, 422)
+
+    def test_link_confirmation_preserves_the_previewed_triage_mode(self) -> None:
+        """Require the same choice when a link means some work cannot fit."""
+        self.confirm(
+            {**task(ASSIGNMENT_ID, "2026-11-26T17:00:00"), "minutes": 30},
+            {**task(OUTSIDE_ID, "2026-11-25T09:30:00"), "minutes": 30},
+        )
+        baseline = self.client.post("/api/scheduling/preview", json=PREVIEW)
+        baseline.raise_for_status()
+        path = f"/api/scheduling/versions/{baseline.json()['version_id']}"
+        link = {"earlier": ASSIGNMENT_ID, "later": OUTSIDE_ID}
+        preview = self.client.post(path + "/preview-link", json=link)
+        preview.raise_for_status()
+        answer = preview.json()
+        self.assertEqual(answer["preview"]["status"], "triage")
+        confirm = {**link, "revision": answer["revision"]}
+        self.assertEqual(
+            self.client.post(
+                path + "/apply-link", json={**confirm, "status": "fits"}
+            ).status_code,
+            409,
+        )
+        response = self.client.post(
+            path + "/apply-link", json={**confirm, "status": "triage"}
+        )
+        response.raise_for_status()
+        self.assertEqual(response.json(), "triage")
+        updated = self.client.post(path + "/replan", json={**PREVIEW, "triage": True})
+        updated.raise_for_status()
+        self.assertEqual(updated.json()["result"]["status"], "triage")
+
+    def test_link_confirmation_rechecks_limits_at_the_write_boundary(self) -> None:
+        """An edit between solving and taking the lock stops the link save."""
+        self.confirm(
+            {**task(ASSIGNMENT_ID, "2026-11-26T17:00:00"), "minutes": 30},
+            {**task(OUTSIDE_ID, "2026-11-25T12:00:00"), "minutes": 30},
+        )
+        baseline = self.client.post("/api/scheduling/preview", json=PREVIEW)
+        baseline.raise_for_status()
+        path = f"/api/scheduling/versions/{baseline.json()['version_id']}"
+        link = {"earlier": ASSIGNMENT_ID, "later": OUTSIDE_ID}
+        response = self.client.post(path + "/preview-link", json=link)
+        response.raise_for_status()
+        preview = response.json()
+        self.assertEqual(preview["preview"]["status"], "fits")
+        hold = PlanStore.hold_planning_controls
+
+        @contextmanager
+        def change_limits(
+            store: PlanStore, owner: str, now: datetime
+        ) -> Iterator[tuple[StudentConstraints | None, tuple[Session, ...]]]:
+            store.update_constraints(
+                owner, lambda _: StudentConstraints(daily_max_minutes=0)
+            )
+            with hold(store, owner, now) as controls:
+                yield controls
+
+        with patch.object(PlanStore, "hold_planning_controls", change_limits):
+            applied = self.client.post(
+                path + "/apply-link",
+                json={**link, "revision": preview["revision"], "status": "fits"},
+            )
+        self.assertEqual(applied.status_code, 409)
+        rows = self.client.get("/api/intake/workspace").json()["tasks"]
+        self.assertEqual(
+            next(row for row in rows if row["id"] == OUTSIDE_ID)["prerequisites"],
+            [],
+        )
+
+    def test_link_preview_can_preserve_a_pin_in_a_partial_plan(self) -> None:
+        """Offer a valid partial preview when a pin only blocks a full plan."""
+        self.confirm(
+            {**task(ASSIGNMENT_ID, "2026-11-26T17:00:00"), "minutes": 30},
+            {**task(OUTSIDE_ID, "2026-11-25T09:30:00"), "minutes": 30},
+        )
+        baseline = self.client.post("/api/scheduling/preview", json=PREVIEW)
+        baseline.raise_for_status()
+        draft = baseline.json()
+        pinned = draft["result"]["sessions"][0]
+        self.assertEqual(pinned["task_id"], OUTSIDE_ID)
+        self.client.put(
+            "/api/scheduling/pins",
+            json={
+                "version_id": draft["version_id"],
+                "task_id": OUTSIDE_ID,
+                "start": pinned["start"],
+                "enabled": True,
+            },
+        ).raise_for_status()
+        version = draft["version_id"]
+        response = self.client.post(
+            f"/api/scheduling/versions/{version}/preview-link",
+            json={"earlier": ASSIGNMENT_ID, "later": OUTSIDE_ID},
+        )
+        response.raise_for_status()
+        preview = response.json()["preview"]
+        self.assertEqual(preview["status"], "triage")
+        self.assertIn(pinned, preview["sessions"])
+        self.assertEqual(
+            [shortfall["task_id"] for shortfall in preview["shortfalls"]],
+            [ASSIGNMENT_ID],
+        )
+
+    def test_early_checkin_releases_the_pinned_run(self) -> None:
+        """An answered run stops reserving future work even before its start."""
+        with patch.dict(
+            app.dependency_overrides,
+            {planning_time: lambda: NOW - timedelta(minutes=10)},
+        ):
+            version = self.draft()
+            original = PlanStore(self.plan_path).get(
+                self.client.cookies[COOKIE_NAME], version
+            )
+            assert original is not None
+            source = session_blocks(original.sessions)[0]
+            pin = {
+                "version_id": version,
+                "task_id": source.task_id,
+                "start": source.start.isoformat(),
+                "enabled": True,
+            }
+            endpoint = "/api/scheduling/pins"
+            path = f"/api/scheduling/versions/{version}"
+            self.client.put(endpoint, json=pin).raise_for_status()
+            self.client.post(path + "/approve").raise_for_status()
+            receipt = self.client.post(
+                path + "/checkins",
+                json={
+                    "task_id": source.task_id,
+                    "start": pin["start"],
+                    "outcome": "done",
+                },
+            )
+            receipt.raise_for_status()
+            self.assertEqual(receipt.json()["logged_minutes"], 90)
+            self.assertEqual(self.client.get(endpoint).json()["pins"], [])
+            self.assertEqual(self.client.put(endpoint, json=pin).status_code, 409)
+            updated = self.client.post(path + "/replan", json=PREVIEW)
+            updated.raise_for_status()
+            self.assertEqual(updated.json()["result"]["status"], "feasible")
+
+    def test_checkin_keeps_the_shifted_pin_from_another_version(self) -> None:
+        """Checking in a different run leaves the overlapping future pin intact."""
+        self.confirm({**task(ASSIGNMENT_ID, "2026-11-26T17:00:00"), "minutes": 180})
+        preview = self.client.post("/api/scheduling/preview", json=PREVIEW)
+        preview.raise_for_status()
+        store = PlanStore(self.plan_path)
+        original = store.get(
+            self.client.cookies[COOKIE_NAME], preview.json()["version_id"]
+        )
+        assert original is not None
+
+        def draft(offset: int) -> str:
+            sessions = tuple(
+                Session(
+                    ASSIGNMENT_ID,
+                    NOW + timedelta(minutes=start),
+                    NOW + timedelta(minutes=start + 30),
+                )
+                for start in (offset, offset + 30, offset + 60, 180, 210, 240)
+            )
+            return store.save_draft(
+                replace(original, version_id=uuid4().hex, sessions=sessions)
+            ).version_id
+
+        old = draft(0)
+        shifted = draft(30)
+        path = f"/api/scheduling/versions/{old}"
+        self.client.post(path + "/approve").raise_for_status()
+        pins = "/api/scheduling/pins"
+        saved = self.client.put(
+            pins,
+            json={
+                "version_id": shifted,
+                "task_id": ASSIGNMENT_ID,
+                "start": (NOW + timedelta(minutes=30)).isoformat(),
+                "enabled": True,
+            },
+        )
+        saved.raise_for_status()
+        receipt = self.client.post(
+            path + "/checkins",
+            json={
+                "task_id": ASSIGNMENT_ID,
+                "start": NOW.isoformat(),
+                "outcome": "done",
+            },
+        )
+        receipt.raise_for_status()
+        self.assertEqual(receipt.json()["logged_minutes"], 90)
+        self.assertEqual(self.client.get(pins).json(), saved.json())
 
     def test_move_checks_ownership_source_and_current_inputs(self) -> None:
         """Use an exact session from a current version owned by this workspace."""

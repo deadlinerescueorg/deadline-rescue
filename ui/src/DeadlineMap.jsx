@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { json, requestJson } from "./api.js";
 import { dateTimeFormat } from "./i18n/format.js";
 import { useI18n } from "./i18n/index.js";
@@ -10,6 +10,7 @@ import {
   mergeSessions,
   zoneName,
 } from "./plan.js";
+import StepLinkPreview from "./StepLinkPreview.jsx";
 import { formatInstant, WINDOW_DAYS } from "./time.js";
 import "./DeadlineMap.css";
 
@@ -41,8 +42,13 @@ function DeadlineRows({
   timeZone,
   selected,
   onSelect,
+  linking,
+  linkFrom,
+  onDropLink,
+  disabled,
 }) {
   const { t } = useI18n();
+  const dragging = useRef(null);
   const colors = colorSlots(tasks);
   const start = dayDate(startDate).getTime();
   const dayIndex = (time) =>
@@ -89,15 +95,54 @@ function DeadlineRows({
         </div>
         {rows.map(({ task, due, study }) => {
           return (
+            // The nested button provides keyboard and touch access to linking.
+            // eslint-disable-next-line jsx-a11y-x/no-static-element-interactions
             <div
               className="deadline-map__row"
               data-color={colors.get(task.id)}
               key={task.id}
+              draggable={linking && !disabled}
+              onDragStart={(event) => {
+                if (!linking || disabled) return;
+                dragging.current = task;
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("text/plain", task.title);
+              }}
+              onDragEnd={() => {
+                dragging.current = null;
+              }}
+              onDragEnter={(event) => {
+                if (
+                  linking &&
+                  dragging.current &&
+                  dragging.current.id !== task.id
+                )
+                  event.preventDefault();
+              }}
+              onDragOver={(event) => {
+                if (
+                  !linking ||
+                  !dragging.current ||
+                  dragging.current.id === task.id
+                )
+                  return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+              }}
+              onDrop={(event) => {
+                if (!linking || !dragging.current) return;
+                event.preventDefault();
+                onDropLink(dragging.current, task);
+                dragging.current = null;
+              }}
             >
               <button
                 type="button"
                 className="secondary"
-                aria-pressed={selected === task.id}
+                aria-pressed={
+                  linking ? linkFrom?.id === task.id : selected === task.id
+                }
+                disabled={linking && disabled}
                 onClick={() => onSelect(task)}
               >
                 {task.title}
@@ -349,9 +394,37 @@ export default function DeadlineMap({
   onSaved,
   onSaving,
   headingRef,
+  onApplyLink,
+  pins,
 }) {
   const { t } = useI18n();
   const heading = useId();
+  const [linking, setLinking] = useState(false);
+  const [earlier, setEarlier] = useState(null);
+  const [link, setLink] = useState(null);
+  const linkButton = useRef(null);
+
+  function resetLink() {
+    linkButton.current?.focus();
+    setLinking(false);
+    setEarlier(null);
+    setLink(null);
+  }
+
+  function proposeLink(first, second) {
+    if (disabled || first.id === second.id) return;
+    setEarlier(first);
+    setLink({ earlier: first, later: second });
+  }
+
+  function choose(task) {
+    if (!linking) onSelect(task);
+    else if (link || !earlier || earlier.id === task.id) {
+      setEarlier(task);
+      setLink(null);
+    } else proposeLink(earlier, task);
+  }
+
   const blocks = useMemo(() => mergeSessions(sessions), [sessions]);
   const selectedTask = tasks.find((task) => task.id === selected);
   const study = blocks.filter((block) => block.task_id === selected);
@@ -374,10 +447,45 @@ export default function DeadlineMap({
       <p className="hint">
         {t("deadlineMap.legend", { zone: zoneName(timeZone) })}
       </p>
+      {onApplyLink && versionPath && (
+        <div className="week-controls__link">
+          <button
+            ref={linkButton}
+            type="button"
+            className="secondary"
+            aria-pressed={linking}
+            disabled={disabled}
+            onClick={() => {
+              if (linking) resetLink();
+              else setLinking(true);
+            }}
+          >
+            {t("weekControls.link")}
+          </button>
+          {linking && (
+            <p role="status">
+              {earlier
+                ? t("weekControls.chooseLater", { title: earlier.title })
+                : t("weekControls.chooseEarlier")}
+            </p>
+          )}
+        </div>
+      )}
       <DeadlineRows
-        {...{ tasks, blocks, startDate, timeZone, selected, onSelect }}
+        {...{ tasks, blocks, startDate, timeZone, selected, linking, disabled }}
+        onSelect={choose}
+        linkFrom={earlier}
+        onDropLink={proposeLink}
       />
-      {selectedTask && (
+      {link && linking && versionPath && (
+        <StepLinkPreview
+          key={`${versionPath}:${link.earlier.id}:${link.later.id}:${JSON.stringify(pins)}`}
+          {...{ versionPath, link, tasks, startDate, timeZone, disabled }}
+          onApply={onApplyLink}
+          onCancel={resetLink}
+        />
+      )}
+      {selectedTask && !linking && (
         <div className="deadline-map__detail">
           <h4>{selectedTask.title}</h4>
           {Number.isFinite(deadline) && (
