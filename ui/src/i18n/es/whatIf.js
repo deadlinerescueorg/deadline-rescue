@@ -21,4 +21,30 @@ export default {
   "whatIf.live.reload": "Volver a cargar los límites",
   "whatIf.live.apply": "Aplicar cambios",
   "whatIf.live.reset": "Restablecer cambios",
+  "whatIf.compare.title": "Comparar planes",
+  "whatIf.compare.before": "Plan actual",
+  "whatIf.compare.after": "Plan propuesto",
+  "whatIf.compare.both": "Ambos planes",
+  "whatIf.compare.view": "Planes que se muestran",
+  "whatIf.compare.hint":
+    "El ancho de cada bloque indica el tiempo de estudio. Selecciona un bloque que cambió para ver su horario ({zone}).",
+  "whatIf.compare.same":
+    "Las mismas sesiones de estudio caben en ambos planes.",
+  "whatIf.compare.total": "{time} de estudio programado",
+  "whatIf.compare.moved": "Movida",
+  "whatIf.compare.added": "Añadida",
+  "whatIf.compare.removed": "Eliminada",
+  "whatIf.compare.block": "{title}, {change}, {time}",
+  "whatIf.compare.unscheduled": "Sin sesión",
+  "whatIf.compare.tight": "Fechas de entrega más ajustadas",
+  "whatIf.compare.buffer":
+    "El margen antes de la entrega pasa de {before} a {after}",
+  "whatIf.compare.shortfalls": "Tiempo de estudio pendiente de planificar",
+  "whatIf.compare.noBaseline":
+    "Crea un plan para compararlo con esta vista previa.",
+  "whatIf.compare.keep": "Guardar vista previa como borrador",
+  "whatIf.compare.keepCurrent": "Mantener el plan actual",
+  "whatIf.compare.saved":
+    "Se guardaron los límites de estudio y el borrador de la vista previa.",
+  "whatIf.compare.calendar": "Ver horario propuesto",
 };

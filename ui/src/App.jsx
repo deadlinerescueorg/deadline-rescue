@@ -1246,6 +1246,7 @@ export default function App() {
                         ])}
                         startDate={start}
                         timeZone={tz}
+                        baselineVersion={planState.version}
                         tasks={tasks}
                         busy={saved.busy}
                         disabled={busy}
@@ -1254,10 +1255,13 @@ export default function App() {
                             error ? null : headings.plan.current,
                           )
                         }
-                        onSaved={async (status) => {
-                          await refresh();
+                        onSaved={async (status, draft) => {
                           setTriageWanted(status === "triage");
-                          setReplanWanted(true);
+                          if (draft) showAgentPlan(draft);
+                          else {
+                            await refresh();
+                            setReplanWanted(true);
+                          }
                         }}
                       />
                     )}

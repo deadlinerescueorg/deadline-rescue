@@ -50,11 +50,12 @@ afterEach(() => {
 it("queues only the latest edits and saves the exact proposal that was previewed", async () => {
   const proposed = [];
   const writes = [];
+  const keptDraft = { version_id: "kept-preview" };
   let finishFirst;
   const fetch = vi.fn((url, options) => {
-    if (url === CONSTRAINTS && options.method === "PUT") {
+    if (url === `${WHAT_IF}/apply-limits`) {
       writes.push(JSON.parse(options.body));
-      return Promise.resolve(response({ ...writes[0], revision: 5 }));
+      return Promise.resolve(response(keptDraft));
     }
     if (url === CONSTRAINTS) return Promise.resolve(response(limits));
     if (url !== WHAT_IF) throw Error("Unexpected request");
@@ -66,6 +67,8 @@ it("queues only the latest edits and saves the exact proposal that was previewed
     return Promise.resolve(
       response({
         status: "triage",
+        preview_revision: "preview-inputs",
+        baseline_version_id: "original",
         summary: "The lab would be short by 30 minutes.",
         sessions: [
           {
@@ -132,8 +135,87 @@ it("queues only the latest edits and saves the exact proposal that was previewed
   });
 
   await user.click(
-    within(preview).getByRole("button", { name: "Apply changes" }),
+    within(preview).getByRole("button", { name: "Keep preview as draft" }),
   );
-  expect(writes).toEqual([proposed[1].limits]);
-  expect(onSaved).toHaveBeenCalledExactlyOnceWith("triage");
+  expect(writes).toEqual([
+    {
+      ...proposed[1],
+      baseline_version_id: "original",
+      preview_revision: "preview-inputs",
+      status: "triage",
+      sessions: [
+        {
+          task_id: "lab",
+          start: "2099-11-25T18:00:00Z",
+          end: "2099-11-25T19:00:00Z",
+        },
+      ],
+    },
+  ]);
+  expect(onSaved).toHaveBeenCalledExactlyOnceWith("triage", keptDraft);
+});
+
+it("compares the shown draft and links both ends of a move across weeks", async () => {
+  const slot = (start, end) => ({ task_id: "lab", start, end });
+  const before = slot("2099-11-25T18:00:00Z", "2099-11-25T18:30:00Z");
+  const after = slot("2099-12-02T19:00:00Z", "2099-12-02T19:30:00Z");
+  const fetch = vi.fn((url) =>
+    Promise.resolve(
+      response(
+        url === CONSTRAINTS
+          ? limits
+          : {
+              status: "fits",
+              has_baseline: true,
+              baseline_sessions: [before],
+              sessions: [after],
+              changes: { moved: [{ previous: before, current: after }] },
+              summary: "The lab moves to next week.",
+            },
+      ),
+    ),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const user = userEvent.setup();
+  render(
+    <LiveWhatIf
+      {...props}
+      baselineVersion="visible-draft"
+      tasks={[
+        {
+          ...props.tasks[0],
+          minutes: 30,
+          due: "2099-12-03T15:00:00Z",
+        },
+      ]}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Try a change" }));
+  fireEvent.change(await screen.findByRole("slider"), {
+    target: { value: "180" },
+  });
+
+  const compare = within(
+    await screen.findByRole("region", { name: "Compare plans" }),
+  );
+  expect(
+    JSON.parse(fetch.mock.calls.find(([url]) => url === WHAT_IF)[1].body),
+  ).toHaveProperty("baseline_version_id", "visible-draft");
+  expect(compare.getByRole("heading", { name: "Current plan" })).toBeTruthy();
+  expect(compare.getByRole("heading", { name: "Preview plan" })).toBeTruthy();
+  await user.click(compare.getByRole("button", { name: /Lab report.*Moved/ }));
+  expect(compare.getByText(/Nov 25, 2099/)).toBeTruthy();
+  expect(compare.getByText(/Dec 2, 2099/)).toBeTruthy();
+  expect(
+    compare.getByRole("heading", { name: "Tighter deadlines" }),
+  ).toBeTruthy();
+
+  await user.click(compare.getByRole("button", { name: "Next week" }));
+  const moved = compare.getByRole("button", { name: /Lab report.*Moved/ });
+  expect(moved.getAttribute("aria-pressed")).toBe("true");
+  await user.click(
+    compare.getByRole("button", { name: "Preview plan", exact: true }),
+  );
+  expect(compare.queryByRole("heading", { name: "Current plan" })).toBeNull();
+  expect(compare.getByRole("heading", { name: "Preview plan" })).toBeTruthy();
 });

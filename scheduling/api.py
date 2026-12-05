@@ -110,7 +110,14 @@ from .language import (
     explicit_language,
     install_localized_errors,
 )
-from .models import BLOCK_MINUTES, ScheduleRequest, Session, as_utc
+from .models import (
+    BLOCK_MINUTES,
+    WINDOW_DAYS,
+    ScheduleRequest,
+    Session,
+    as_utc,
+    normalize_future_sessions,
+)
 from .pace_report import (
     PaceReport,
     apply_suggestions,
@@ -128,7 +135,7 @@ from .plan_store import (
 )
 from .recap import Recap, build_recap
 from .reminders import REMINDER_CHOICES
-from .replan import PlanDiff, ReplanResult, replan_schedule
+from .replan import PlanDiff, ReplanResult, plan_changes, replan_schedule
 from .solver import SolveResult, SolveStatus, solve_schedule
 from .texts_errors import SCHEDULING_ERRORS
 from .validation import TaskShortfall, task_shortfalls, validate_schedule
@@ -655,6 +662,8 @@ def _draft_response(
     solved: SolvedInputs,
     ctx: PlanningContext,
     result: SolveResult | ReplanResult,
+    *,
+    limits_revision: int | None = None,
 ) -> Draft:
     """Save a validated outcome as a new draft and prepare its response.
 
@@ -683,17 +692,21 @@ def _draft_response(
         SolveStatus.OPTIMAL,
         SolveStatus.TRIAGE,
     ):
-        stored = ctx.store.save_draft(
-            StoredPlanVersion(
-                ctx.owner,
-                uuid4().hex,
-                adapted.request,
-                result.sessions,
-                tuple(sorted(titles.items())),
-                input_revision=solved.revision,
-                triage=result.status == SolveStatus.TRIAGE,
-            )
+        snapshot = StoredPlanVersion(
+            ctx.owner,
+            uuid4().hex,
+            adapted.request,
+            result.sessions,
+            tuple(sorted(titles.items())),
+            input_revision=solved.revision,
+            triage=result.status == SolveStatus.TRIAGE,
         )
+        if limits_revision is not None and solved.constraints is not None:
+            stored = ctx.store.save_draft(
+                snapshot, updated_constraints=(solved.constraints, limits_revision)
+            )
+        else:
+            stored = ctx.store.save_draft(snapshot)
         version_id = stored.version_id
         entry = _history_entry(stored, ctx.lang)
     preview = SchedulePreview(
@@ -914,6 +927,7 @@ class WhatIfRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     start_date: date
     timezone: Short
+    baseline_version_id: Short | None = None
     tasks: list[Task] | None = Field(default=None, min_length=1, max_length=MAX_TASKS)
     # As many as a pace apply takes: overdue work does not count toward the
     # task limit, so more than MAX_TASKS can have suggestions at once.
@@ -952,7 +966,7 @@ class WhatIfPreview:
     no time left to work out the best plan) or ``unresolved`` (the solver could
     not tell in time).
 
-    ``changes`` is the diff against the current approved plan, None when there
+    ``changes`` is the diff against the baseline plan, None when there
     is none (``has_baseline`` is false) or the solver gave no plan.
     ``summary`` is the calm sentence to show; ``explanation`` is the longer
     deterministic text of a preview or replan (every moved, added or removed
@@ -970,6 +984,10 @@ class WhatIfPreview:
     shortfalls: tuple[TaskShortfall, ...]
     changes: PlanDiff | None
     explanation: str | None
+    baseline_sessions: tuple[Session, ...]
+    baseline_titles: dict[str, str]
+    baseline_version_id: str | None
+    preview_revision: str
     excluded_task_ids: tuple[str, ...] = ()
 
 
@@ -1066,51 +1084,57 @@ def _solve_what_if(
     return best if best.schedule.status in planned else outcome
 
 
+def _what_if_plan_inputs(
+    body: WhatIfRequest, ctx: PlanningContext
+) -> tuple[SolvedInputs, IntakeScheduleRequest, StoredPlanVersion | None]:
+    window = PreviewRequest(start_date=body.start_date, timezone=body.timezone)
+    owner, store, now = ctx.owner, ctx.store, ctx.now
+    proposed = _proposed_inputs(body, owner, store)
+    baseline = (
+        _owned_version(owner, body.baseline_version_id, store)
+        if body.baseline_version_id is not None
+        else store.latest_approved(owner)
+    )
+    if baseline is None:
+        adapted = _adapt_workspace(
+            proposed.inputs, window, now, proposed.constraints, logged_work(owner)
+        )
+    else:
+        adapted = replan_from(owner, baseline, proposed, window, now).adapted
+    return proposed, adapted, baseline
+
+
 @router.post("/what-if")
 def what_if(body: WhatIfRequest, ctx: Planning) -> WhatIfPreview:
     """Show how a proposed change would alter the plan, without saving anything.
 
     Takes the saved inputs plus one change (see :class:`WhatIfRequest`),
     validates it as the real save would, and solves it as a replan of the
-    latest approved plan, so the diff compares like with like and keeps
-    unchanged sessions where they are. Writes no assignment, limit, plan
-    version or pace row. Without an approved plan there is nothing to compare,
-    and the would-be plan is a fresh solve.
+    selected version or the latest approved plan. The diff compares like with
+    like and keeps unchanged sessions where they are. Writes no assignment,
+    limit, plan version or pace row. Without a baseline the would-be plan is
+    a fresh solve.
 
     Raises:
         HTTPException: As the real save would for an invalid change; 409 for
             calendars that need a reimport or a baseline that no longer fits;
             429 while another preview of this workspace is running.
     """
-    window = PreviewRequest(start_date=body.start_date, timezone=body.timezone)
-    owner, store, now = ctx.owner, ctx.store, ctx.now
-    with _what_if_slot(owner):
-        proposed = _proposed_inputs(body, owner, store)
-        baseline = store.latest_approved(owner)
-        if baseline is None:
-            adapted = _adapt_workspace(
-                proposed.inputs,
-                window,
-                now,
-                proposed.constraints,
-                logged_work(owner),
-            )
-            previous: Sequence[Session] = ()
-        else:
-            plan = replan_from(owner, baseline, proposed, window, now)
-            adapted, previous = plan.adapted, plan.previous.sessions
+    with _what_if_slot(ctx.owner):
+        proposed, adapted, baseline = _what_if_plan_inputs(body, ctx)
+        previous = baseline.sessions if baseline is not None else ()
         try:
             outcome = _solve_what_if(adapted.request, previous)
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
         # Explaining an infeasible result can itself run a short solve, so it
         # happens while the slot is still held.
-        return _what_if_response(adapted, proposed.inputs, outcome, baseline, ctx.lang)
+        return _what_if_response(adapted, proposed, outcome, baseline, ctx.lang)
 
 
 def _what_if_response(
     adapted: IntakeScheduleRequest,
-    inputs: PlanningInputs,
+    proposed: SolvedInputs,
     outcome: ReplanResult,
     baseline: StoredPlanVersion | None,
     lang: Lang = "en",
@@ -1121,6 +1145,7 @@ def _what_if_response(
     named instead of being implied to be on time. The text is in ``lang``.
     """
     result = outcome.schedule
+    inputs = proposed.inputs
     names = {task["id"]: task["title"] for task in inputs["tasks"]}
     open_work = {task["id"] for task in inputs["tasks"] if task["minutes"] > 0}
     excluded = tuple(i for i in adapted.excluded_task_ids if i in open_work)
@@ -1140,6 +1165,16 @@ def _what_if_response(
         ),
         lang=lang,
     )
+    before = (
+        tuple(
+            sorted(
+                normalize_future_sessions(baseline.sessions, adapted.request.now),
+                key=lambda session: (session.start, session.task_id),
+            )
+        )
+        if baseline is not None
+        else ()
+    )
     return WhatIfPreview(
         status,
         summary,
@@ -1150,8 +1185,86 @@ def _what_if_response(
         result.shortfalls,
         changes,
         _explanation(adapted, result, changes, names, lang),
-        excluded,
+        baseline_sessions=before,
+        baseline_titles=dict(baseline.titles) if baseline is not None else {},
+        baseline_version_id=baseline.version_id if baseline is not None else None,
+        preview_revision=proposed.revision,
+        excluded_task_ids=excluded,
     )
+
+
+class PreviewSlot(BaseModel):
+    """One half-hour from the proposed plan, validated again on save."""
+
+    model_config = ConfigDict(extra="forbid")
+    task_id: Short
+    start: AwareDatetime
+    end: AwareDatetime
+
+
+class KeepLimitsPreview(BaseModel):
+    """Apply limits together with the exact schedule shown for those limits."""
+
+    model_config = ConfigDict(extra="forbid")
+    start_date: date
+    timezone: Short
+    baseline_version_id: Short | None = None
+    limits: ConstraintsRecord
+    preview_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    status: Literal["fits", "triage"]
+    # Allow the two extra half-hours on a local clock-change day.
+    sessions: list[PreviewSlot] = Field(max_length=WINDOW_DAYS * 50)
+
+
+@router.post("/what-if/apply-limits")
+def keep_limits_preview(body: KeepLimitsPreview, ctx: Planning) -> SchedulePreview:
+    """Revalidate the chosen sessions and save them with the limits as a draft."""
+    revision = body.limits.revision
+    if revision is None:
+        raise LocalizedHTTPException(409, SCHEDULING_ERRORS, "stale_limits")
+    change = WhatIfRequest(
+        start_date=body.start_date,
+        timezone=body.timezone,
+        baseline_version_id=body.baseline_version_id,
+        limits=body.limits,
+    )
+    solved, adapted, baseline = _what_if_plan_inputs(change, ctx)
+    if body.preview_revision != solved.revision:
+        raise LocalizedHTTPException(409, SCHEDULING_ERRORS, "preview_expired")
+    try:
+        sessions = tuple(
+            sorted(
+                (
+                    Session(slot.task_id, as_utc(slot.start), as_utc(slot.end))
+                    for slot in body.sessions
+                ),
+                key=lambda slot: (slot.start, slot.task_id),
+            )
+        )
+    except (OverflowError, ValueError) as error:
+        raise LocalizedHTTPException(
+            409, SCHEDULING_ERRORS, "preview_expired"
+        ) from error
+    request = adapted.request
+    shortfalls = task_shortfalls(request, sessions) if body.status == "triage" else ()
+    if validate_schedule(request, sessions, partial=bool(shortfalls)):
+        raise LocalizedHTTPException(409, SCHEDULING_ERRORS, "preview_expired")
+
+    result = SolveResult(
+        SolveStatus.TRIAGE if shortfalls else SolveStatus.FEASIBLE,
+        "WHAT_IF_PREVIEW",
+        sessions,
+        shortfalls=shortfalls,
+    )
+    previous = baseline.sessions if baseline is not None else ()
+    changes = plan_changes(previous, sessions, request.now)
+    outcome = ReplanResult(result, request.completed_sessions, changes)
+    try:
+        return _draft_response(
+            adapted, solved, ctx, outcome, limits_revision=revision
+        ).preview
+    except StaleConstraintsError:
+        raise LocalizedHTTPException(409, SCHEDULING_ERRORS, "stale_limits") from None
 
 
 @router.post("/versions/{version_id}/approve")

@@ -31,6 +31,7 @@ _EN: Final[dict[str, str]] = {
     "stale_limits": "Your limits changed in another tab. Here are the latest.",
     "stale_rest": "Your rest settings changed in another tab. Here are the latest.",
     "preview_busy": "Still working out your last preview. Give it a moment.",
+    "preview_expired": "This preview is out of date. Try your change again.",
     "task_not_found": "Assignment not found.",
     "send_change": "Send a change to preview.",
     "draft_started": "The draft has already started. Generate a new draft.",
@@ -82,6 +83,9 @@ _ES: Final[dict[str, str]] = {
     ),
     "preview_busy": (
         "Todavía estoy calculando tu vista previa anterior. Dame un momento."
+    ),
+    "preview_expired": (
+        "Esta vista previa ya no está actualizada. Vuelve a probar el cambio."
     ),
     "task_not_found": "No encontramos esa tarea en tu espacio.",
     "send_change": "Envía un cambio para ver cómo quedaría.",
