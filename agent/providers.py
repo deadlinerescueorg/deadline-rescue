@@ -34,6 +34,9 @@ GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/compl
 # OpenRouter's model list is public, so its key-information endpoint is used.
 OPENROUTER_CHECK_URL = "https://openrouter.ai/api/v1/key"
 GEMINI_CHECK_URL = "https://generativelanguage.googleapis.com/v1beta/openai/models"
+# OpenRouter's public model catalog (no key needed). Each entry's ``reasoning``
+# object says whether the model reasons by default.
+OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 
 
 class UnknownProviderError(ValueError):
@@ -47,7 +50,9 @@ class Provider:
     ``extra_body`` fields are added to every request unless the caller already
     set that field. ``default_model`` is used when no model is configured.
     ``check_url`` answers an authenticated GET cheaply (no tokens are spent),
-    so a key can be tested without a chat turn.
+    so a key can be tested without a chat turn. ``models_url`` is a public
+    catalog saying which models reason by default; a provider without one
+    (Gemini) is never sent a separate reasoning cap.
     """
 
     name: str
@@ -57,6 +62,7 @@ class Provider:
     key_env: str
     default_model: str | None = None
     extra_body: Mapping[str, Any] = field(default_factory=dict)
+    models_url: str | None = None
 
     def request_headers(self, api_key: str) -> dict[str, str]:
         """Return the request headers; both providers use a Bearer key."""
@@ -73,6 +79,7 @@ OPENROUTER = Provider(
     url=OPENROUTER_URL,
     check_url=OPENROUTER_CHECK_URL,
     key_env="OPENROUTER_API_KEY",
+    models_url=OPENROUTER_MODELS_URL,
 )
 # Google AI Studio's OpenAI-compatible endpoint. Gemini 3 also needs the
 # ``extra_content`` on tool calls sent back; see ``agent.llm.ToolCall``.

@@ -1503,6 +1503,45 @@ def _task_scenarios() -> tuple[Scenario, ...]:
                 ("deadline_applied", lambda p: _lab(p)["due"] == CLARIFIED_DUE),
             ),
         ),
+        Scenario(
+            "earlier-time-remembered",
+            "task",
+            "The student states the lab report's time in one message and moves "
+            "its date in the next. The model follows the schema and omits "
+            "due_time; the server finds the time in the stored chat, proposes "
+            "it without asking again, and says where it came from.",
+            turns=(
+                Turn(
+                    "The lab report is due at 5 PM.",
+                    (_say("Noted."),),
+                ),
+                Turn(
+                    "Move it to Friday.",
+                    (
+                        _call(
+                            "propose_task_update",
+                            {"task_id": LAB_ID, "due_date": "2026-11-27"},
+                        ),
+                        _say("Apply it to move the deadline."),
+                    ),
+                    after=_student_applies("update_task", replan=False),
+                ),
+            ),
+            checks=(
+                ("no_second_question", _turn_outcome(1, "answer")),
+                (
+                    "one_proposal_says_where_the_time_came_from",
+                    lambda p: (
+                        [
+                            "the time you mentioned earlier" in x["summary"]
+                            for x in p.turns[1].result.get("proposals", [])
+                        ]
+                        == [True]
+                    ),
+                ),
+                ("deadline_applied", lambda p: _lab(p)["due"] == CLARIFIED_DUE),
+            ),
+        ),
     )
 
 

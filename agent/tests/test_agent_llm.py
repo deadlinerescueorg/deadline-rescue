@@ -7,15 +7,20 @@ from unittest.mock import patch
 
 import httpx2
 
+from agent import llm
 from agent.llm import (
+    CATALOG_RETRY_SECONDS,
+    CATALOG_TTL_SECONDS,
     CHAT_REASONING_TOKENS,
     MAX_OUTPUT_TOKENS,
     ChatCompletionsModel,
     ModelError,
     ModelErrorKind,
     model_from_env,
+    prime_reasoning_catalog,
+    reasons_by_default,
 )
-from agent.providers import GEMINI, GEMINI_URL, OPENROUTER_URL
+from agent.providers import GEMINI, GEMINI_URL, OPENROUTER, OPENROUTER_URL
 
 REQUEST = httpx2.Request("POST", OPENROUTER_URL)
 TOOLS = [{"type": "function", "function": {"name": "get_workspace", "parameters": {}}}]
@@ -285,24 +290,187 @@ class OutputBudgetTests(unittest.TestCase):
         self.assertGreaterEqual(MAX_OUTPUT_TOKENS, 8192)
         self.assertLess(CHAT_REASONING_TOKENS, MAX_OUTPUT_TOKENS)
 
+    def _body(self, model: ChatCompletionsModel) -> dict[str, object]:
+        """Return the JSON body ``model`` sends for one empty turn."""
+        with patch(
+            "agent.llm.post_within_deadline", return_value=completion({"content": "x"})
+        ) as post:
+            model.complete([], [])
+        body: dict[str, object] = post.call_args.kwargs["json"]
+        return body
+
     def test_only_openrouter_gets_the_reasoning_field(self) -> None:
         """OpenRouter caps reasoning separately; Gemini's endpoint must not see it."""
+        prime_reasoning_catalog({"vendor/model:free": True})
         gemini = ChatCompletionsModel(
             api_key="test-key", model="gemini-3-flash-preview", provider=GEMINI
         )
-        bodies = {}
-        for name, model in (("openrouter", self.model), ("gemini", gemini)):
-            with patch(
-                "agent.llm.post_within_deadline",
-                return_value=completion({"content": "x"}),
-            ) as post:
-                model.complete([], [])
-            bodies[name] = post.call_args.kwargs["json"]
         self.assertEqual(
-            bodies["openrouter"]["reasoning"], {"max_tokens": CHAT_REASONING_TOKENS}
+            self._body(self.model)["reasoning"], {"max_tokens": CHAT_REASONING_TOKENS}
         )
-        self.assertNotIn("reasoning", bodies["gemini"])
+        self.assertNotIn("reasoning", self._body(gemini))
         self.assertEqual(GEMINI_URL, gemini.provider.url)
+
+    def test_a_default_off_model_is_never_switched_on(self) -> None:
+        """``reasoning.max_tokens`` infers ``enabled``, so no field is sent."""
+        prime_reasoning_catalog({"vendor/model:free": False})
+        self.assertNotIn("reasoning", self._body(self.model))
+
+    def test_an_unlisted_model_gets_no_reasoning_field(self) -> None:
+        """Unknown is treated like "off": no cap, never an accidental opt-in."""
+        prime_reasoning_catalog({"other/model": True})
+        self.assertNotIn("reasoning", self._body(self.model))
+
+    def test_the_catalog_decides_per_model(self) -> None:
+        """Mandatory and default-on reasoners are capped; default-off ones are not."""
+        catalog = {
+            "reasoning": {"mandatory": False, "default_enabled": True},
+            "forced": {"mandatory": True},
+            "plain": {"mandatory": False, "default_enabled": False},
+            "bare": {"mandatory": False},
+            "none": None,
+        }
+        data = [
+            {"id": f"v/{name}", "reasoning": value} for name, value in catalog.items()
+        ]
+        response = httpx2.Response(200, request=REQUEST, json={"data": data})
+        with patch("agent.llm.send_within_deadline", return_value=response) as send:
+            prime_reasoning_catalog(None)
+            bodies = {
+                name: self._body(ChatCompletionsModel(api_key="k", model=f"v/{name}"))
+                for name in catalog
+            }
+        self.assertEqual(send.call_count, 1)
+        capped = {name for name, body in bodies.items() if "reasoning" in body}
+        self.assertEqual(capped, {"reasoning", "forced"})
+
+    def test_an_unreachable_catalog_means_no_field_and_no_key(self) -> None:
+        """A failed lookup falls back to "off" and sends no credentials."""
+        prime_reasoning_catalog(None)
+        failure = httpx2.ConnectError("down")
+        with patch("agent.llm.send_within_deadline", side_effect=failure) as send:
+            self.assertNotIn("reasoning", self._body(self.model))
+            self.assertNotIn("reasoning", self._body(self.model))
+        self.assertEqual(send.call_count, 1)
+        request = send.call_args.args[0]
+        self.assertEqual(request.method, "GET")
+        self.assertNotIn("authorization", request.headers)
+        self.assertNotIn("transport", send.call_args.kwargs)
+
+    def test_the_catalog_never_goes_through_the_model_transport(self) -> None:
+        """A replayed or recorded model transport must not see the catalog GET."""
+        seen: list[httpx2.Request] = []
+
+        def handle(request: httpx2.Request) -> httpx2.Response:
+            seen.append(request)
+            return completion({"content": "x"})
+
+        model = ChatCompletionsModel(
+            api_key="k",
+            model="vendor/model:free",
+            transport=httpx2.MockTransport(handle),
+        )
+        prime_reasoning_catalog(None)
+        listing = httpx2.Response(200, request=REQUEST, json={"data": []})
+        real_send = llm.send_within_deadline
+        catalog_requests: list[httpx2.Request] = []
+
+        def send(
+            request: httpx2.Request,
+            *,
+            limits: llm.RequestLimits,
+            transport: httpx2.BaseTransport | None = None,
+        ) -> httpx2.Response:
+            """Answer the catalog GET here and let the model POST run for real."""
+            if request.method == "GET":
+                catalog_requests.append(request)
+                return listing
+            return real_send(request, limits=limits, transport=transport)
+
+        with patch("agent.llm.send_within_deadline", side_effect=send):
+            model.complete([], [])
+        self.assertEqual([r.url.host for r in catalog_requests], ["openrouter.ai"])
+        self.assertEqual([r.method for r in seen], ["POST"])
+
+    def test_one_malformed_catalog_entry_does_not_void_the_rest(self) -> None:
+        """A drifted entry is skipped; the other models keep their answers."""
+        data = [
+            {"id": "v/bad", "reasoning": {"mandatory": None}},
+            {"id": "v/good", "reasoning": {"default_enabled": True}},
+        ]
+        listing = httpx2.Response(200, request=REQUEST, json={"data": data})
+        prime_reasoning_catalog(None)
+        with patch("agent.llm.send_within_deadline", return_value=listing):
+            self.assertTrue(reasons_by_default(OPENROUTER, "v/good"))
+            self.assertFalse(reasons_by_default(OPENROUTER, "v/bad"))
+
+    def test_a_catalog_that_is_not_a_listing_counts_as_unavailable(self) -> None:
+        """A 200 reply of the wrong shape is a failed fetch, not a crash."""
+        prime_reasoning_catalog(None)
+        bodies: list[object] = [{"data": 3}, {"nope": []}, [1]]
+        for body in bodies:
+            listing = httpx2.Response(200, request=REQUEST, json=body)
+            with self.subTest(body=body):
+                prime_reasoning_catalog(None)
+                with patch("agent.llm.send_within_deadline", return_value=listing):
+                    self.assertFalse(reasons_by_default(OPENROUTER, "v/good"))
+
+    def test_a_failed_fetch_is_retried_only_after_the_window(self) -> None:
+        """No request per turn while down; one more once the window has passed."""
+        prime_reasoning_catalog(None)
+        failure = httpx2.ConnectError("down")
+        with (
+            patch("agent.llm.send_within_deadline", side_effect=failure) as send,
+            patch("agent.llm.monotonic") as clock,
+        ):
+            clock.return_value = 1000.0
+            reasons_by_default(OPENROUTER, "v/m")
+            clock.return_value = 1000.0 + CATALOG_RETRY_SECONDS - 1
+            reasons_by_default(OPENROUTER, "v/m")
+            self.assertEqual(send.call_count, 1)
+            clock.return_value = 1000.0 + CATALOG_RETRY_SECONDS
+            reasons_by_default(OPENROUTER, "v/m")
+            self.assertEqual(send.call_count, 2)
+
+    def test_a_fetched_catalog_is_refreshed_after_its_lifetime(self) -> None:
+        """A model that stopped reasoning by default loses the cap after a day."""
+        first = {"data": [{"id": "v/m", "reasoning": {"default_enabled": True}}]}
+        later = {"data": [{"id": "v/m", "reasoning": {"default_enabled": False}}]}
+        replies = [
+            httpx2.Response(200, request=REQUEST, json=first),
+            httpx2.Response(200, request=REQUEST, json=later),
+        ]
+        prime_reasoning_catalog(None)
+        with (
+            patch("agent.llm.send_within_deadline", side_effect=replies) as send,
+            patch("agent.llm.monotonic") as clock,
+        ):
+            clock.return_value = 1000.0
+            self.assertTrue(reasons_by_default(OPENROUTER, "v/m"))
+            clock.return_value = 1000.0 + CATALOG_TTL_SECONDS - 1
+            self.assertTrue(reasons_by_default(OPENROUTER, "v/m"))
+            self.assertEqual(send.call_count, 1)
+            clock.return_value = 1000.0 + CATALOG_TTL_SECONDS
+            self.assertFalse(reasons_by_default(OPENROUTER, "v/m"))
+            self.assertEqual(send.call_count, 2)
+
+    def test_routing_suffixes_use_the_plain_models_answer(self) -> None:
+        """``:nitro`` and friends are not listed but reason like the base model."""
+        prime_reasoning_catalog({"v/m": True, "v/n": False, "v/m:free": False})
+        self.assertTrue(reasons_by_default(OPENROUTER, "v/m:nitro"))
+        self.assertTrue(reasons_by_default(OPENROUTER, "v/m:floor"))
+        self.assertFalse(reasons_by_default(OPENROUTER, "v/n:nitro"))
+        self.assertFalse(reasons_by_default(OPENROUTER, "v/m:free"))
+        self.assertFalse(reasons_by_default(OPENROUTER, "v/other:nitro"))
+        self.assertFalse(reasons_by_default(OPENROUTER, "v/m:mystery"))
+
+    def test_reasoning_details_are_echoed_back_unchanged(self) -> None:
+        """The provider's reasoning blocks reach the next request byte for byte."""
+        details = [{"type": "reasoning.encrypted", "data": "abc", "index": 0}]
+        message = {"content": "x", "reasoning": "t", "reasoning_details": details}
+        with patch("agent.llm.post_within_deadline", return_value=completion(message)):
+            reply = self.model.complete([], [])
+        self.assertEqual(reply.reasoning["reasoning_details"], details)
 
     def test_a_cut_off_reply_is_a_token_limit_error(self) -> None:
         """Text that stopped mid-sentence is refused, not returned as complete."""
