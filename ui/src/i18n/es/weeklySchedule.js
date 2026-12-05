@@ -56,6 +56,10 @@ export default {
     "Este cambio alteraría el orden de los pasos de la tarea.",
   "weeklySchedule.move.conflict.deadline":
     "La sesión acabaría después de la fecha de entrega de la tarea.",
+  "weeklySchedule.move.conflict.pin_plan":
+    "Estas sesiones fijadas impiden planificar todo el trabajo.",
+  "weeklySchedule.move.conflict.pinned":
+    "Este cambio movería una sesión fijada.",
   "weeklySchedule.move.conflict.effort":
     "El tiempo de estudio pendiente cambió. Vuelve a planificar antes de mover la sesión.",
   "weeklySchedule.howDidItGo": "¿Cómo te fue?",

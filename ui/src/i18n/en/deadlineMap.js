@@ -1,0 +1,27 @@
+export default {
+  "deadlineMap.timeline": "Assignment timeline",
+  "deadlineMap.title": "Deadline map",
+  "deadlineMap.legend": "● Study day · ◆ Due date · {zone}",
+  "deadlineMap.due": "Due {time}",
+  "deadlineMap.buffer": "{time} between the last session and the deadline",
+  "deadlineMap.before": "Starts after",
+  "deadlineMap.after": "Needed before",
+  "deadlineMap.noSessions": "No study sessions are scheduled.",
+  "deadlineMap.find": "Find a study slot",
+  "deadlineMap.recover": "Recover missed session",
+  "deadlineMap.missed": "Missed sessions",
+  "deadlineMap.searching": "Checking open times…",
+  "deadlineMap.noSlots":
+    "No suggested times fit this session. Try a full replan.",
+  "deadlineMap.available": "Available start times",
+  "deadlineMap.shiftsOne": "Moves a block",
+  "deadlineMap.newTime": "New time",
+  "deadlineMap.shift": "{title} would move from {from} to {to}.",
+  "deadlineMap.openSlot": "This slot leaves other study blocks in place.",
+  "deadlineMap.save": "Save as draft",
+  "deadlineMap.saving": "Saving draft…",
+  "deadlineMap.retry": "Find new times",
+  "deadlineMap.close": "Close slot picker",
+  "deadlineMap.status":
+    "Study session saved in a new draft. Approve it to update your calendar.",
+};

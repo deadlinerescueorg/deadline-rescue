@@ -30,6 +30,8 @@ import {
 import { dateTimeFormat } from "./i18n/format.js";
 import { t, useI18n } from "./i18n/index.js";
 import MoveSessionDialog from "./MoveSessionDialog.jsx";
+import { overlapsPin, pinId, pinReasons } from "./planPins.js";
+import WeekPlayhead from "./WeekPlayhead.jsx";
 import { timeOfDay, zonedToIso } from "./time.js";
 import useMediaQuery from "./useMediaQuery.js";
 import "./WeeklySchedule.css";
@@ -108,8 +110,7 @@ function dayAndTime(iso, timeZone) {
 /**
  * Lay out one week: what falls on each day, and the hours worth showing.
  */
-function layout({ days, timeZone, sessions, busy, tasks, changes, awaiting }) {
-  const blocks = mergeSessions(sessions);
+function layout({ days, timeZone, blocks, busy, tasks, changes, awaiting }) {
   const movedFrom = new Map(
     (changes?.moved ?? []).map((m) => [sessionKey(m.current), m.previous]),
   );
@@ -201,34 +202,82 @@ export default function WeeklySchedule({
   requestMove,
   moveDisabled,
   onMoveSaved,
+  highlightedTask,
+  initialDay,
+  pins = [],
+  pinConflicts,
+  onPin,
+  playheadTasks,
+  checkIns = [],
 }) {
   const { t } = useI18n();
-  const [week, setWeek] = useState(0);
+  const [week, setWeek] = useState(() =>
+    initialDay && weekDays(startDate, 1).some(({ key }) => key === initialDay)
+      ? 1
+      : 0,
+  );
+  const [projection, setProjection] = useState(null);
   const [selection, setSelection] = useState(null);
   const [movedDay, setMovedDay] = useState(null);
   const titleId = useId();
   const heading = useRef(null);
   const narrow = useMediaQuery("(max-width: 700px)");
   const agenda = compact ?? narrow;
-  const days = weekDays(startDate, week);
+  const shownWeek = projection
+    ? Number(weekDays(startDate, 1).some(({ key }) => key === projection.day))
+    : week;
+  const days = weekDays(startDate, shownWeek);
   const byTask = new Map((tasks ?? []).map((task) => [task.id, task]));
   const colors = colorSlots(tasks);
+  const checkedKeys = new Set(
+    checkIns.map(({ task_id, start }) => checkInKey(task_id, start)),
+  );
+  const blocks = mergeSessions(sessions);
+  const isChecked = ({ task_id, start }) =>
+    checkedKeys.has(checkInKey(task_id, start));
   const { columns, firstHour, lastHour } = layout({
     days,
     timeZone,
-    sessions,
+    blocks,
     busy,
     tasks,
     changes,
     awaiting,
   });
+  for (const { items } of columns) {
+    for (const item of items) {
+      if (item.kind !== "study") continue;
+      item.highlighted = item.block.task_id === highlightedTask;
+      item.pin = pins.find((pin) => overlapsPin(item.block, pin));
+      item.pinConflict =
+        item.pin && pinReasons(item.pin, pinConflicts, timeZone).length > 0;
+      item.onPin =
+        onPin &&
+        !moveDisabled &&
+        !isChecked(item.block) &&
+        (item.pin || Date.parse(item.block.start) >= now?.getTime()) &&
+        (() => onPin(item.pin ?? item.block, !item.pin));
+      if (item.pinConflict) {
+        item.onPin = () => document.getElementById(pinId(item.pin))?.focus();
+      }
+      item.projected =
+        projection &&
+        !isChecked(item.block) &&
+        Date.parse(item.block.start) >= now?.getTime() &&
+        Date.parse(item.block.end) <= projection.cutoff;
+    }
+  }
   const empty = columns.every(
     (day) => !day.items.some((i) => i.kind === "study"),
   );
 
   function canMove(block) {
     return Boolean(
-      requestMove && !moveDisabled && Date.parse(block.start) >= now?.getTime(),
+      requestMove &&
+      !moveDisabled &&
+      !isChecked(block) &&
+      Date.parse(block.start) >= now?.getTime() &&
+      !pins.some((pin) => overlapsPin(block, pin)),
     );
   }
 
@@ -237,11 +286,13 @@ export default function WeeklySchedule({
   }
 
   function showWeek(index) {
+    setProjection(null);
     setMovedDay(null);
     setWeek(index);
   }
 
   function finishMove(draft, target) {
+    setProjection(null);
     const day = localDay(target, timeZone);
     setWeek(weekDays(startDate, 0).some(({ key }) => key === day) ? 0 : 1);
     setMovedDay({ day, version: draft.version_id });
@@ -261,7 +312,7 @@ export default function WeeklySchedule({
             type="button"
             className="secondary icon"
             aria-label={t("weeklySchedule.previousWeek")}
-            disabled={week === 0}
+            disabled={shownWeek === 0}
             onClick={() => showWeek(0)}
           >
             ‹
@@ -273,7 +324,7 @@ export default function WeeklySchedule({
             type="button"
             className="secondary icon"
             aria-label={t("weeklySchedule.nextWeek")}
-            disabled={week === 1}
+            disabled={shownWeek === 1}
             onClick={() => showWeek(1)}
           >
             ›
@@ -294,10 +345,23 @@ export default function WeeklySchedule({
             {t("weeklySchedule.move.dragHint")}
           </p>
         )}
+      {playheadTasks && (
+        <WeekPlayhead
+          startDate={startDate}
+          timeZone={timeZone}
+          tasks={playheadTasks}
+          sessions={blocks
+            .filter((block) => !isChecked(block))
+            .flatMap((block) => block.parts)}
+          now={now}
+          projection={projection}
+          onScrub={setProjection}
+        />
+      )}
       {agenda ? (
         <Agenda
-          key={`${week}:${movedDay?.version ?? ""}`}
-          initialDay={movedDay?.day}
+          key={`${shownWeek}:${projection?.day ?? movedDay?.version ?? ""}`}
+          initialDay={projection?.day ?? movedDay?.day ?? initialDay}
           columns={columns}
           timeZone={timeZone}
           byTask={byTask}
@@ -308,6 +372,7 @@ export default function WeeklySchedule({
       ) : (
         <TimeGrid
           columns={columns}
+          playheadDay={projection?.day}
           firstHour={firstHour}
           lastHour={lastHour}
           timeZone={timeZone}
@@ -346,6 +411,7 @@ function hourLabel(hour) {
 /** Seven day columns on a shared hour scale. */
 function TimeGrid({
   columns,
+  playheadDay,
   firstHour,
   lastHour,
   timeZone,
@@ -441,7 +507,11 @@ function TimeGrid({
         </ol>
         <ol className="time-grid__days">
           {columns.map((day) => (
-            <li key={day.key} className="time-grid__day">
+            <li
+              key={day.key}
+              className="time-grid__day"
+              data-playhead={playheadDay === day.key}
+            >
               <h4>
                 <time dateTime={day.key}>
                   <span className="visually-hidden">
@@ -591,7 +661,17 @@ function StudyBlock({
         : "";
   let className = asRow ? "agenda-block" : "grid-block";
   const draggable = Boolean(onMove && !asRow);
+  const pinAction = item.pinConflict
+    ? "inspectPin"
+    : item.pin
+      ? "unpin"
+      : "pin";
   if (onMove) className += " can-move";
+  if (item.highlighted) className += " assignment-highlight";
+  if (item.projected) className += " projection-complete";
+  if (item.pin) className += " study-pin";
+  if (item.pinConflict) className += " study-pin-conflict";
+  if (item.onPin) className += " has-pin-action";
   if (minutes <= 30 && !asRow) className += " short";
   if (moved.length) className += " moved";
   else if (isNew) className += " added";
@@ -619,6 +699,23 @@ function StudyBlock({
       </strong>
       <span className="block-time">{time}</span>
       {task?.course && asRow && <small>{task.course}</small>}
+      {item.onPin && (
+        <button
+          type="button"
+          className="secondary block-pin"
+          aria-pressed={item.pinConflict ? undefined : Boolean(item.pin)}
+          aria-label={t(`weekControls.${pinAction}Label`, { title, time })}
+          onClick={item.onPin}
+        >
+          {asRow ? (
+            t(`weekControls.${pinAction}`)
+          ) : (
+            <span aria-hidden="true">
+              {item.pinConflict ? "!" : item.pin ? "◆" : "◇"}
+            </span>
+          )}
+        </button>
+      )}
       {onMove && (
         <button
           type="button"
