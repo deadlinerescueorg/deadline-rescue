@@ -40,10 +40,16 @@ test("compare a draft, flip to mobile views and keep the exact preview", async (
     const preview = compare.getByRole("region", { name: "Preview plan" });
     await expect(current).toBeVisible();
     await expect(preview).toBeVisible();
-    const currentBox = await current.boundingBox();
-    const previewBox = await preview.boundingBox();
-    expect(currentBox.y).toBe(previewBox.y);
-    expect(previewBox.x).toBeGreaterThan(currentBox.x);
+    const [left, right] = await compare
+      .getByRole("region", { name: /^(Current|Preview) plan$/ })
+      .evaluateAll((plans) =>
+        plans.map((plan) => {
+          const { x, y } = plan.getBoundingClientRect();
+          return { x, y };
+        }),
+      );
+    expect(left.y).toBe(right.y);
+    expect(right.x).toBeGreaterThan(left.x);
     await current
       .getByRole("button", { name: /, Moved,/ })
       .first()
