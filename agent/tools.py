@@ -137,7 +137,8 @@ class ToolContext:
     passages: dict[str, Passage] = field(default_factory=dict)
     citations: list[Citation] = field(default_factory=list)
     searched_documents: bool = False
-    # search_memory returned saved source excerpts this turn.
+    # search_memory returned saved excerpts, or pasted course text was parsed,
+    # this turn: document-derived text the model has seen.
     read_excerpts: bool = False
     # Language of the server-written text this turn, including the plan and
     # explanation the student sees (tool reports to the model stay English);
@@ -734,6 +735,7 @@ def _candidates(
 
 def parse_instructions(ctx: ToolContext, args: ParseArgs) -> str:
     """Extract candidate tasks and deadlines from pasted assignment text."""
+    ctx.read_excerpts = True
     return _candidates(ctx, [args.text], "Chat message")
 
 
@@ -1304,12 +1306,22 @@ def _refuse_document_driven(ctx: ToolContext, what: str) -> None:
     to steer them, even through a model that was fooled: the proposal is not
     created at all, so there is nothing for the student to click by mistake.
     """
+    # A document's order can also be carried into the next message by a reply
+    # the model wrote while reading it (the loop replays such replies fenced,
+    # but the model could still act on one), so a flagged turn among the last
+    # few messages blocks these tools until the student writes again.
+    flagged = ctx.memory.flagged_turns(ctx.owner)
+    earlier_flag = any(
+        m.turn != ctx.turn and m.turn in flagged
+        for m in ctx.memory.messages(ctx.owner, 3)
+    )
     if (
         ctx.attachment is not None
         or ctx.candidates
         or ctx.searched_documents
         or ctx.read_excerpts
         or ctx.flags
+        or earlier_flag
     ):
         raise ToolError(
             "This turn read text from a document, and documents cannot change "

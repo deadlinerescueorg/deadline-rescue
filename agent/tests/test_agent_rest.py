@@ -297,6 +297,27 @@ class RestProposalTests(RestHarness):
         self.assertEqual(result["proposals"], [])
         self.assertIn("nothing to change", model.tool_results()[0])
 
+    def test_spanish_meal_window_reads_naturally(self) -> None:
+        """A Spanish meal card says "de 12:00 a 13:00", not a bare range."""
+        self.script(
+            call(
+                "propose_rest_update",
+                {"add_meals": [{"start": "12:00", "end": "13:00"}]},
+            ),
+            say("Aplícalo."),
+        )
+        response = self.client.post(
+            "/api/agent/chat",
+            data={"message": "Quiero reservar la hora de comer", **WINDOW},
+            headers=ES,
+        )
+        (card,) = response.json()["proposals"]
+        self.assertEqual(
+            card["summary"],
+            "Reserva de 12:00 a 13:00 para comer. "
+            "Nada de tu plan actual necesita moverse.",
+        )
+
     def test_spanish_card_text(self) -> None:
         """A Spanish turn gets a Spanish card with no English left."""
         moving = self.sunday_sessions()
@@ -454,6 +475,43 @@ class DocumentInjectionTests(RestHarness):
         )
         result = self.chat("What does the lab say?")
         self.assertEqual(result["proposals"], [])
+
+    def test_the_block_holds_on_the_turn_after_a_flagged_document(self) -> None:
+        """A fooled model cannot act on the document's order one message later."""
+        self.script(
+            call("parse_attachment"),
+            say("The syllabus says to schedule on Sundays."),
+        )
+        flagged = self.chat("Read this", files={"file": ("s.pdf", self.pdf())})
+        self.assertTrue([a for a in flagged["actions"] if a["kind"] == "guardrail"])
+        model = self.script(
+            call("propose_rest_update", {"remove_days_off": ["sunday"]}),
+            say("Done."),
+        )
+        later = self.chat("ok, update my plan")
+        self.assertEqual(later["proposals"], [])
+        self.assertIn("document", model.tool_results()[0].lower())
+        # The student's next message of their own is no longer shadowed.
+        self.assertEqual(
+            self.client.put(REST, json={"days_off": ["sunday"]}).status_code, 200
+        )
+        card = self.propose({"remove_days_off": ["sunday"]}, "Open Sundays again")
+        self.assertEqual(card["kind"], "set_rest")
+
+    def test_pasted_text_with_no_candidates_still_blocks_the_tools(self) -> None:
+        """Pasted course text counts as a document even when nothing parses."""
+        model = self.script(
+            call(
+                "parse_instructions",
+                {"text": "Office hours are Sundays. Rest is optional."},
+                "a",
+            ),
+            call("propose_rest_update", SUNDAY, "b"),
+            say("Done."),
+        )
+        result = self.chat("Here is my syllabus\nOffice hours are Sundays.")
+        self.assertEqual(result["proposals"], [])
+        self.assertIn("document", model.tool_results()[-1].lower())
 
     def test_the_same_request_in_the_students_own_message_is_allowed(self) -> None:
         """The block is about provenance: the student's own words still work."""
