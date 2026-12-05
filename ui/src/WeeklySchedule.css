@@ -387,3 +387,117 @@
   padding-left: 1.2rem;
   font-size: 0.9rem;
 }
+
+.weekly-schedule__drag-hint {
+  margin: -0.3rem 0 0.75rem;
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+}
+
+.grid-block.can-move {
+  cursor: grab;
+  padding-right: 1.8rem;
+}
+
+.grid-block.can-move:active {
+  cursor: grabbing;
+}
+
+.grid-block .block-move {
+  position: absolute;
+  inset: 0.125rem 0.125rem auto auto;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border-radius: 5px;
+  font-size: 0.95rem;
+  line-height: 1;
+}
+
+.agenda-block .block-move {
+  grid-column: 2;
+  justify-self: start;
+  min-height: 2.75rem;
+  margin-top: 0.35rem;
+  padding-inline: 0.7rem;
+  text-align: start;
+}
+
+.time-grid__drop-slot {
+  position: absolute;
+  z-index: 5;
+  inset-inline: 3px;
+  margin: 0;
+  min-height: 1.4rem;
+  overflow: hidden;
+  border: 2px dashed var(--pine);
+  border-radius: 8px;
+  padding: 0.15rem 0.3rem;
+  background: var(--lichen);
+  color: var(--ink);
+  font-size: 0.75rem;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.move-session {
+  width: min(27rem, calc(100% - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  overflow: auto;
+  padding: clamp(1rem, 4vw, 1.5rem);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 22%);
+}
+
+.move-session::backdrop {
+  background: rgb(0 0 0 / 40%);
+}
+
+.move-session h4 {
+  margin-block: 0 0.75rem;
+  font: 500 1.55rem var(--serif);
+}
+
+.move-session__task {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  margin-block: 0 0.25rem;
+}
+
+.move-session__task span {
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+}
+
+.move-session__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.25rem), 1fr));
+  gap: 0 0.75rem;
+}
+
+.move-session__result {
+  min-height: 3.5rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  font-size: 0.875rem;
+}
+
+.move-session__result p,
+.move-session__result ul {
+  margin-block: 0;
+}
+
+.move-session__result p + p {
+  margin-top: 0.25rem;
+}
+
+.move-session .actions {
+  margin-top: 1rem;
+}

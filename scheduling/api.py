@@ -110,7 +110,13 @@ from .language import (
     explicit_language,
     install_localized_errors,
 )
-from .models import BLOCK_MINUTES, ScheduleRequest, Session, as_utc
+from .models import (
+    BLOCK_MINUTES,
+    ScheduleRequest,
+    Session,
+    as_utc,
+    normalize_future_sessions,
+)
 from .pace_report import (
     PaceReport,
     apply_suggestions,
@@ -128,10 +134,10 @@ from .plan_store import (
 )
 from .recap import Recap, build_recap
 from .reminders import REMINDER_CHOICES
-from .replan import PlanDiff, ReplanResult, replan_schedule
+from .replan import PlanDiff, ReplanResult, plan_changes, replan_schedule
 from .solver import SolveResult, SolveStatus, solve_schedule
 from .texts_errors import SCHEDULING_ERRORS
-from .validation import TaskShortfall, task_shortfalls, validate_schedule
+from .validation import TaskShortfall, ViolationCode, task_shortfalls, validate_schedule
 from .whatif import WhatIfFacts, WhatIfStatus, what_if_status, what_if_summary
 
 router = APIRouter(prefix="/api/scheduling")
@@ -818,6 +824,90 @@ def draft_replan(version_id: str, body: PreviewRequest, ctx: PlanningContext) ->
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     return _draft_response(plan.adapted, plan.solved, ctx, outcome)
+
+
+class MoveRequest(BaseModel):
+    """One whole displayed session and its proposed start time."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: Short
+    source_start: AwareDatetime
+    source_end: AwareDatetime
+    target_start: AwareDatetime
+    confirm: bool = False
+
+    @field_validator("source_start", "source_end", "target_start")
+    @classmethod
+    def normalize_time(cls, value: datetime) -> datetime:
+        """Normalize all move timestamps before comparing times or durations."""
+        try:
+            return as_utc(value)
+        except OverflowError as error:
+            raise ValueError("The timestamp is outside the supported range.") from error
+
+
+@dataclass(frozen=True)
+class MovePreview:
+    """Conflicts with the proposed move, or the draft created on confirmation."""
+
+    conflicts: tuple[ViolationCode, ...] = ()
+    draft: SchedulePreview | None = None
+
+
+@router.post("/versions/{version_id}/move")
+def move_session(version_id: str, body: MoveRequest, ctx: Planning) -> MovePreview:
+    """Validate a single manual move and save it only when confirmed."""
+    previous = current_version(ctx.owner, version_id, ctx.store)
+    source = Session(body.task_id, body.source_start, body.source_end)
+    if source.start < ctx.now or source not in session_blocks(previous.sessions):
+        raise LocalizedHTTPException(409, SCHEDULING_ERRORS, "move_source_unavailable")
+    if body.target_start == source.start:
+        raise LocalizedHTTPException(422, SCHEDULING_ERRORS, "move_same_time")
+
+    anchor = PreviewRequest(
+        start_date=previous.request.start_date,
+        timezone=previous.request.timezone,
+        allow_rest_once=previous.request.rest_allowed_once,
+    )
+    solved = SolvedInputs(planning_inputs(ctx.owner), ctx.store.constraints(ctx.owner))
+    plan = replan_from(ctx.owner, previous, solved, anchor, ctx.now)
+    request = plan.adapted.request
+    if (
+        body.target_start < request.window_start
+        or body.target_start > request.window_end - (source.end - source.start)
+    ):
+        return MovePreview((ViolationCode.OUTSIDE_WINDOW,))
+
+    offset = body.target_start - source.start
+    candidate = tuple(
+        sorted(
+            (
+                replace(block, start=block.start + offset, end=block.end + offset)
+                if block.task_id == source.task_id
+                and source.start <= block.start < source.end
+                else block
+                for block in normalize_future_sessions(previous.sessions, request.now)
+            ),
+            key=lambda block: (block.start, block.task_id),
+        )
+    )
+    shortfalls = task_shortfalls(request, candidate) if previous.triage else ()
+    issues = validate_schedule(request, candidate, partial=bool(shortfalls))
+    if issues:
+        return MovePreview(tuple(dict.fromkeys(issue.code for issue in issues)))
+    if not body.confirm:
+        return MovePreview()
+
+    result = SolveResult(
+        SolveStatus.TRIAGE if shortfalls else SolveStatus.FEASIBLE,
+        "MANUAL_MOVE",
+        candidate,
+        shortfalls=shortfalls,
+    )
+    changes = plan_changes(previous.sessions, candidate, request.now)
+    moved = ReplanResult(result, request.completed_sessions, changes)
+    return MovePreview(draft=_draft_response(plan.adapted, solved, ctx, moved).preview)
 
 
 class ConstraintsRecord(StudentConstraints):

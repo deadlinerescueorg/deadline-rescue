@@ -223,6 +223,99 @@ class PreviewApiTests(unittest.TestCase):
             },
         )
 
+    def test_move_previews_conflicts_and_saves_only_on_confirm(self) -> None:
+        """Validate the full block and only save an explicitly confirmed move."""
+        self.import_busy()
+        version = self.draft(due="2026-11-25T12:00:00")
+        path = f"/api/scheduling/versions/{version}"
+        self.client.post(path + "/approve").raise_for_status()
+        owner = self.client.cookies[COOKIE_NAME]
+        store = PlanStore(self.plan_path)
+        original = store.get(owner, version)
+        assert original is not None
+        first, second = session_blocks(original.sessions)
+        self.assertEqual(second.end - second.start, timedelta(hours=1))
+        selection = {
+            "task_id": second.task_id,
+            "source_start": second.start.isoformat(),
+            "source_end": second.end.isoformat(),
+        }
+
+        busy = self.client.post(
+            path + "/move",
+            json={**selection, "target_start": "2026-11-25T14:30:00Z"},
+        )
+        busy.raise_for_status()
+        self.assertEqual(busy.json(), {"conflicts": ["busy"], "draft": None})
+        late = self.client.post(
+            path + "/move",
+            json={**selection, "target_start": "2026-11-25T16:30:00Z", "confirm": True},
+        )
+        late.raise_for_status()
+        self.assertEqual(late.json(), {"conflicts": ["deadline"], "draft": None})
+
+        move = {**selection, "target_start": "2026-11-25T16:00:00Z"}
+        checked = self.client.post(path + "/move", json=move)
+        checked.raise_for_status()
+        self.assertEqual(checked.json(), {"conflicts": [], "draft": None})
+
+        with patch.dict(
+            app.dependency_overrides,
+            {planning_time: lambda: second.start + timedelta(minutes=1)},
+        ):
+            expired = self.client.post(path + "/move", json={**move, "confirm": True})
+            self.assertEqual(expired.status_code, 409)
+
+        saved = self.client.post(path + "/move", json={**move, "confirm": True})
+        saved.raise_for_status()
+        draft = saved.json()["draft"]
+        changed = store.get(owner, draft["version_id"])
+        assert changed is not None
+        self.assertIsNone(changed.approved_at)
+        self.assertEqual(
+            session_blocks(changed.sessions),
+            [
+                first,
+                Session(
+                    second.task_id, NOW + timedelta(hours=2), NOW + timedelta(hours=3)
+                ),
+            ],
+        )
+        self.assertEqual(len(draft["changes"]["moved"]), 2)
+        self.assertEqual(
+            self.client.get(LATEST_APPROVAL).json()["plan"]["version_id"], version
+        )
+
+    def test_move_checks_ownership_source_and_current_inputs(self) -> None:
+        """Use an exact session from a current version owned by this workspace."""
+        version = self.draft(due="2026-11-26T12:00:00")
+        path = f"/api/scheduling/versions/{version}/move"
+        owner = self.client.cookies[COOKIE_NAME]
+        original = PlanStore(self.plan_path).get(owner, version)
+        assert original is not None
+        source = session_blocks(original.sessions)[0]
+        move = {
+            "task_id": source.task_id,
+            "source_start": source.start.isoformat(),
+            "source_end": source.end.isoformat(),
+            "target_start": "2026-11-25T16:00:00Z",
+            "confirm": True,
+        }
+        with TestClient(app) as another:
+            self.assertEqual(another.post(path, json=move).status_code, 404)
+        self.assertEqual(
+            self.client.post(
+                path,
+                json={
+                    **move,
+                    "source_end": (source.start + timedelta(minutes=30)).isoformat(),
+                },
+            ).status_code,
+            409,
+        )
+        self.confirm(task(ASSIGNMENT_ID, "2026-11-26T11:00:00"))
+        self.assertEqual(self.client.post(path, json=move).status_code, 409)
+
     def test_explicit_approval_applies_only_to_the_selected_version(self) -> None:
         """Return a server-timestamped receipt and keep later drafts unapproved."""
         revision = self.draft()

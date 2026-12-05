@@ -25,6 +25,11 @@ _EN: Final[dict[str, str]] = {
         "{count} unapproved drafts are kept; generate a new draft."
     ),
     "inputs_changed": "Workspace inputs changed. Generate a new draft.",
+    "move_source_unavailable": (
+        "This session has started or is unavailable. "
+        "Replan to move your remaining work."
+    ),
+    "move_same_time": "Choose a different start time.",
     "reimport": (
         "Reimport these calendars for the selected date and time zone: {sources}"
     ),
@@ -69,6 +74,11 @@ _ES: Final[dict[str, str]] = {
         "{count} borradores sin aprobar más recientes; genera uno nuevo."
     ),
     "inputs_changed": "Tus datos cambiaron desde este borrador. Genera uno nuevo.",
+    "move_source_unavailable": (
+        "Esta sesión ya empezó o no está disponible. Vuelve a planificar para "
+        "mover el trabajo pendiente."
+    ),
+    "move_same_time": "Elige otra hora de inicio.",
     "reimport": (
         "Vuelve a importar estos calendarios para la fecha y la zona horaria que "
         "elegiste: {sources}"

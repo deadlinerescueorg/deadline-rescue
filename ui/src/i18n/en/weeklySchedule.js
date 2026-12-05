@@ -17,6 +17,45 @@ export default {
     one: "Moved from {when} and {count} more",
     other: "Moved from {when} and {count} more",
   },
+  "weeklySchedule.move.title": "Move session",
+  "weeklySchedule.move.label": "Move session for {title} at {time}",
+  "weeklySchedule.move.dragHint": "Drag a study block to check a new time.",
+  "weeklySchedule.move.from": "Currently scheduled for {when}",
+  "weeklySchedule.move.date": "New date",
+  "weeklySchedule.move.time": "New start time",
+  "weeklySchedule.move.choose": "Choose a new date or time to check the move.",
+  "weeklySchedule.move.checking": "Checking the new time…",
+  "weeklySchedule.move.saving": "Saving the move…",
+  "weeklySchedule.move.fits": "This move fits on {when}.",
+  "weeklySchedule.move.approveHint":
+    "Confirm to save a draft. Approve the draft to update your calendar.",
+  "weeklySchedule.move.confirm": "Confirm move",
+  "weeklySchedule.move.cancel": "Cancel",
+  "weeklySchedule.move.conflict.invalid_session":
+    "This session has an invalid time.",
+  "weeklySchedule.move.conflict.unknown_task":
+    "This assignment has changed. Replan to update your study sessions.",
+  "weeklySchedule.move.conflict.outside_window":
+    "The whole session must fit within these two planning weeks.",
+  "weeklySchedule.move.conflict.past": "Choose a time in the future.",
+  "weeklySchedule.move.conflict.time_grid":
+    "Choose a start time on the half-hour.",
+  "weeklySchedule.move.conflict.overlap":
+    "This would overlap another study session.",
+  "weeklySchedule.move.conflict.busy":
+    "This overlaps a busy time on your calendar.",
+  "weeklySchedule.move.conflict.outside_study_windows":
+    "This falls outside your study hours.",
+  "weeklySchedule.move.conflict.rest":
+    "This overlaps time you set aside for rest.",
+  "weeklySchedule.move.conflict.daily_limit":
+    "This would put a day over your study limit.",
+  "weeklySchedule.move.conflict.prerequisite":
+    "This would put assignment steps out of order.",
+  "weeklySchedule.move.conflict.deadline":
+    "The session would end after its assignment deadline.",
+  "weeklySchedule.move.conflict.effort":
+    "Your remaining study time has changed. Replan before moving this session.",
   "weeklySchedule.howDidItGo": "How did it go?",
   "weeklySchedule.new": "New",
   "weeklySchedule.moved": "Moved",

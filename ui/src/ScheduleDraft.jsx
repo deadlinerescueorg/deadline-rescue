@@ -23,7 +23,7 @@
  * the view reopens after a reload, and its check-in is reported through
  * `onCheckedIn` like any other.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CheckIns from "./CheckIns.jsx";
 import {
   api,
@@ -524,6 +524,20 @@ export default function ScheduleDraft({
     };
   });
 
+  const requestMove = useCallback(
+    (body, signal) =>
+      requestJson(`${versionPath}/move`, { ...json(body), signal }),
+    [versionPath],
+  );
+
+  function saveMove(preview) {
+    setDraft(preview);
+    setError(null);
+    setApprovedVersion(null);
+    onTriage(preview.result.status === "triage");
+    onDraftVersion(preview.version_id, preview.history_entry);
+  }
+
   function approve() {
     return run(
       "approve",
@@ -808,6 +822,10 @@ export default function ScheduleDraft({
           sessions={sessions ?? []}
           changes={draft?.changes}
           awaiting={awaiting}
+          now={now}
+          requestMove={versionPath && !stale ? requestMove : undefined}
+          moveDisabled={locked}
+          onMoveSaved={saveMove}
         />
       )}
     </div>
