@@ -27,10 +27,10 @@ import json
 import logging
 import math
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -402,6 +402,30 @@ def prime_reasoning_catalog(catalog: Mapping[str, bool] | None) -> None:
         _CatalogCache.failed_at = None
 
 
+@contextmanager
+def offline_reasoning_catalog() -> Iterator[None]:
+    """Run with an empty catalog (no fetch, no cap), then restore the old state.
+
+    For offline replays, whose saved replies make the request body irrelevant.
+    """
+    with _CatalogCache.lock:
+        saved = (
+            _CatalogCache.reasons,
+            _CatalogCache.fetched_at,
+            _CatalogCache.failed_at,
+        )
+    prime_reasoning_catalog({})
+    try:
+        yield
+    finally:
+        with _CatalogCache.lock:
+            (
+                _CatalogCache.reasons,
+                _CatalogCache.fetched_at,
+                _CatalogCache.failed_at,
+            ) = saved
+
+
 def _fetch_catalog(url: str) -> dict[str, bool]:
     """Fetch the public catalog: model ID -> reasons by default (or always).
 
@@ -416,6 +440,9 @@ def _fetch_catalog(url: str) -> dict[str, bool]:
     )
     response.raise_for_status()
     data = response.json()["data"]
+    if not isinstance(data, list):
+        # Not a listing: fail the fetch (retried soon) rather than cache "empty".
+        raise TypeError("model catalog data is not a list")
     reasons: dict[str, bool] = {}
     for raw in data:
         try:

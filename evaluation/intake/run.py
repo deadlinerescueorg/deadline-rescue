@@ -54,6 +54,7 @@ import tempfile
 import time
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -69,7 +70,7 @@ from agent.byok import KEY_HEADER, MODEL_HEADER, PROVIDER_HEADER
 from agent.llm import (
     REASONING_FIELDS,
     RequestLimits,
-    prime_reasoning_catalog,
+    offline_reasoning_catalog,
     redact,
     send_within_deadline,
 )
@@ -657,13 +658,14 @@ def evaluate(
         if log is None
         else {model_transport: lambda: httpx2.MockTransport(log.handle)}
     )
-    if log is not None and log.replaying:
-        # A replay is offline: skip the OpenRouter model-catalog lookup. The
-        # saved replies answer whatever request is sent, so the reasoning field
-        # it would add or drop changes nothing.
-        prime_reasoning_catalog({})
     results = []
     with (
+        # A replay is offline: skip the OpenRouter model-catalog lookup. The
+        # saved replies answer whatever request is sent, so the reasoning field
+        # it would add or drop changes nothing. Restored on exit.
+        offline_reasoning_catalog()
+        if log is not None and log.replaying
+        else nullcontext(),
         tempfile.TemporaryDirectory() as directory,
         patch.dict("os.environ", DEADLINE_DB=str(Path(directory) / "eval.db")),
         patch.dict(app.dependency_overrides, overrides),

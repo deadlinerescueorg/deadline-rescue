@@ -17,6 +17,7 @@ from agent.llm import (
     ModelError,
     ModelErrorKind,
     model_from_env,
+    offline_reasoning_catalog,
     prime_reasoning_catalog,
     reasons_by_default,
 )
@@ -407,13 +408,32 @@ class OutputBudgetTests(unittest.TestCase):
     def test_a_catalog_that_is_not_a_listing_counts_as_unavailable(self) -> None:
         """A 200 reply of the wrong shape is a failed fetch, not a crash."""
         prime_reasoning_catalog(None)
-        bodies: list[object] = [{"data": 3}, {"nope": []}, [1]]
+        bodies: list[object] = [{"data": 3}, {"data": {}}, {"data": "x"}, {"nope": []}]
+        bodies.append([1])
         for body in bodies:
             listing = httpx2.Response(200, request=REQUEST, json=body)
             with self.subTest(body=body):
                 prime_reasoning_catalog(None)
                 with patch("agent.llm.send_within_deadline", return_value=listing):
                     self.assertFalse(reasons_by_default(OPENROUTER, "v/good"))
+
+    def test_the_offline_catalog_is_restored_afterwards(self) -> None:
+        """A replay's empty catalog must not outlive it and cap-block live runs."""
+        prime_reasoning_catalog({"v/m": True})
+        with offline_reasoning_catalog():
+            self.assertFalse(reasons_by_default(OPENROUTER, "v/m"))
+        self.assertTrue(reasons_by_default(OPENROUTER, "v/m"))
+        prime_reasoning_catalog(None)
+        with offline_reasoning_catalog():
+            pass
+        listing = httpx2.Response(
+            200,
+            request=REQUEST,
+            json={"data": [{"id": "v/m", "reasoning": {"mandatory": True}}]},
+        )
+        with patch("agent.llm.send_within_deadline", return_value=listing) as send:
+            self.assertTrue(reasons_by_default(OPENROUTER, "v/m"))
+        self.assertEqual(send.call_count, 1)
 
     def test_a_failed_fetch_is_retried_only_after_the_window(self) -> None:
         """No request per turn while down; one more once the window has passed."""
