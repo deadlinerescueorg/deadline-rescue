@@ -145,6 +145,8 @@ export default function App() {
   const [planNotice, setPlanNotice] = useState("");
   // The latest validated draft from the assistant (or restored on load).
   const [agentDraft, setAgentDraft] = useState(null);
+  // Incoming drafts remount the panel. Saving an edit inside it keeps its state.
+  const [incomingDraftVersion, setIncomingDraftVersion] = useState("");
   // What the schedule panel shows, for the summary at the top.
   const [planState, setPlanState] = useState(NO_PLAN);
   // The last plan left some work short, so the next one asks for triage too.
@@ -269,6 +271,7 @@ export default function App() {
         );
         if (draft) {
           setAgentDraft(draft);
+          setIncomingDraftVersion(draft.version_id);
           setStart(draft.start_date);
           setTz(draft.timezone);
           setPreviousVersion(draft.version_id);
@@ -889,6 +892,7 @@ export default function App() {
     (preview) => {
       showDraftVersion(preview.version_id, preview.history_entry);
       setAgentDraft(preview);
+      setIncomingDraftVersion(preview.version_id);
     },
     [showDraftVersion],
   );
@@ -1235,7 +1239,7 @@ export default function App() {
                     )}
                     {planNotice && <p className="attention">{planNotice}</p>}
                     <ScheduleDraft
-                      key={`${generation}:${workspaceRevision}:${start}:${tz}:${agentDraft?.version_id ?? ""}`}
+                      key={`${generation}:${workspaceRevision}:${start}:${tz}:${incomingDraftVersion}`}
                       startDate={start}
                       timeZone={tz}
                       tasks={tasks}
