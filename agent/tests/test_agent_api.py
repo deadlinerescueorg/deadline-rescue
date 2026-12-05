@@ -1978,6 +1978,14 @@ class RememberedDeadlineTimeTests(AgentHarness):
         self.chat("What is the lab report's deadline?")
         self.assert_asks(self.move_to_friday(due_time="17:00"))
 
+    def test_a_time_in_this_message_the_detector_misses_still_asks(self) -> None:
+        """A time like Friday at 5 is given now; an old 3 PM must not replace it."""
+        self.confirm(assignment(due=self.DUE))
+        self.state("The lab report is due at 3 PM.")
+        for message in ("Move it to Friday at 5.", "Move it to Friday 17.00."):
+            with self.subTest(message=message):
+                self.assert_asks(self.move_to_friday(message))
+
     def test_a_model_time_that_contradicts_the_student_asks(self) -> None:
         """The student said 5 PM; a different time from the model is a guess."""
         self.confirm(assignment(due=self.DUE))

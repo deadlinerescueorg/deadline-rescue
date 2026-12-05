@@ -30,6 +30,7 @@ from .memory import ChatMessage
 
 __all__ = [
     "CLOCK_TIME",
+    "LOOSE_TIME",
     "RECENT_MESSAGES",
     "clock_values",
     "remembered_time",
@@ -73,7 +74,7 @@ CLOCK_TIME: Final = re.compile(
 # How each kind of mention is read, matched at the mention's first character.
 _SPANISH: Final = re.compile(
     rf"(?P<a>a\s+)?las?\s+(?P<h>\d{{1,2}}|{_SPANISH_WORDS})\b(?::(?P<m>\d{{2}}))?"
-    r"(?:\s*h(?:rs?)?\b)?"
+    r"(?:\s*(?P<ap>[ap])\.?\s?m\b)?(?:\s*h(?:rs?)?\b)?"
     r"(?:\s+de\s+la\s+(?P<part>ma[ñn]ana|tarde|noche|madrugada))?",
     re.IGNORECASE,
 )
@@ -90,6 +91,18 @@ _DIGITS: Final = re.compile(
     re.IGNORECASE,
 )
 
+# Time-like wording that :data:`CLOCK_TIME` does not detect ("at 5", "17.00",
+# "1700", "5 o'clock", "5 in the evening"). It is never read as a value, but a
+# message with it states a time of some kind: this turn's message must not fall
+# back to an earlier time, and a later one revises the earlier time.
+LOOSE_TIME: Final = re.compile(
+    r"\bat\s+(?:\d|" + _ENGLISH + r")\b|\b(?:[01]?\d|2[0-3])[.:][0-5]\d\b"
+    r"|\b(?!(?:19|20)\d\d\b)(?:[01]\d|2[0-3])[0-5]\d\b|o'?clock"
+    r"|\bde\s+la\s+(?:ma[ñn]ana|tarde|noche)\b"
+    r"|\bin\s+the\s+(?:morning|afternoon|evening)\b",
+    re.IGNORECASE,
+)
+
 # Wording that makes a stated time unsafe to reuse as the task's local time:
 # alternatives or ranges that share one "pm" ("5 or 6 pm"), negation and doubt
 # ("not due at 5", "maybe", a question), and another time zone ("17:00 UTC").
@@ -97,6 +110,7 @@ _CLOUDED: Final = re.compile(
     r"\b\d{1,2}(?::\d{2})?\s*(?:or|and|to|o|y|a|-|–|/)\s*\d{1,2}(?::\d{2})?"
     r"\s*(?:[ap]\.?\s?m\b|h\b)"
     r"|\b(?:not|never|no|maybe|perhaps|might|probably|nunca|quiz[aá]s?|tal\s+vez"
+    r"|was|were|used\s+to|antes|era|fue"
     r"|utc|gmt|[ecmp][sd]t|[ecmp]t|bst|cest?|ist|jst)\b|n't\b|\?"
     r"|\b(?:utc|gmt)\s*[+-]|[+-]\d{2}:?\d{2}\b",
     re.IGNORECASE,
@@ -150,6 +164,8 @@ def _read_spanish(m: re.Match[str]) -> time | None:
     word = m["h"].lower()
     hour = _HOUR_WORDS.get(word, 0) or int(word)
     minute = int(m["m"] or 0)
+    if m["ap"]:
+        return _twelve_hour(hour, minute, pm=m["ap"].lower() == "p")
     if m["part"]:
         return _part_of_day(hour, minute, m["part"])
     # Without a part of day only "a las 17" or "las 17:00" is a time: "las 20
@@ -192,8 +208,8 @@ _READERS: Final[tuple[tuple[re.Pattern[str], _Reader], ...]] = (
 )
 
 
-def _read(text: str, start: int) -> time | None:
-    """Read the clock time that begins at ``start``; None if it could be two.
+def _read(text: str, start: int) -> tuple[time | None, int]:
+    """Read the clock time at ``start``: its value (None if it could be two) and end.
 
     Midnight is unreadable too: "due at midnight" usually means the end of the
     day, which a bare 00:00 on the same date would put a day early.
@@ -201,8 +217,8 @@ def _read(text: str, start: int) -> time | None:
     for pattern, reader in _READERS:
         if match := pattern.match(text, start):
             value = reader(match)
-            return None if value == time(0) else value
-    return None
+            return (None if value == time(0) else value), match.end()
+    return None, start
 
 
 def clock_values(text: str) -> list[time | None]:
@@ -213,7 +229,15 @@ def clock_values(text: str) -> list[time | None]:
     "5:00", "las 5" and "five o'clock" are detected but could be morning or
     evening, so they are None.
     """
-    return [_read(text, m.start()) for m in CLOCK_TIME.finditer(text)]
+    values: list[time | None] = []
+    read_until = 0
+    for mention in CLOCK_TIME.finditer(text):
+        # The detector can split one time in two ("las 5" then ":30 p. m."); a
+        # mention inside a time that was already read is not another time.
+        if mention.start() >= read_until:
+            value, read_until = _read(text, mention.start())
+            values.append(value)
+    return values
 
 
 def _named_tasks(content: str, titles: Mapping[str, str]) -> set[str]:
@@ -285,6 +309,8 @@ def stated_time(
         ):
             continue
         values = clock_values(message.content)
+        if not values and LOOSE_TIME.search(message.content):
+            values = [None]  # a time was stated, in a form that has no value
         if not values:
             continue
         if _CLOUDED.search(message.content):

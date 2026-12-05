@@ -42,6 +42,8 @@ class ClockValueTests(unittest.TestCase):
             "vence a las 17": time(17),
             "vence a las 17 h": time(17),
             "vence a las cinco de la tarde": time(17),
+            "vence a las 5 pm": time(17),
+            "vence a las 5:30 p. m.": time(17, 30),
             "vence a las 5 de la tarde": time(17),
             "vence a las 9 de la noche": time(21),
             "vence a las nueve de la mañana": time(9),
@@ -217,6 +219,27 @@ class RememberedTimeTests(unittest.TestCase):
                     titles = {LAB: "Informe de laboratorio"}
                 history = [said(message)]
                 self.assertEqual(stated_time(history, LAB, titles, NOW), (None, True))
+
+    def test_a_later_correction_the_detector_misses_clears_the_time(self) -> None:
+        """A correction with no pm, such as "at 5, not 3", still revises the time."""
+        for correction in (
+            "Sorry, the lab report is due at 5, not 3.",
+            "The lab report is due 17.00 instead.",
+            "The lab report is due at 5 o'clock in the evening.",
+        ):
+            with self.subTest(correction=correction):
+                history = [said("The lab report is due at 3 PM."), said(correction)]
+                self.assertEqual(stated_time(history, LAB, TITLES, NOW), (None, True))
+
+    def test_a_correction_about_another_task_changes_nothing(self) -> None:
+        """A missed-form time for the essay leaves the lab report's time alone."""
+        history = [said("The lab report is due at 3 PM."), said("Essay is due at 5.")]
+        self.assertEqual(stated_time(history, LAB, TITLES, NOW), (time(15), False))
+
+    def test_a_time_in_the_past_tense_is_not_the_current_one(self) -> None:
+        """A time that was the deadline describes the old one, not a new one."""
+        history = [said("The lab report was due Wednesday at 5 pm.")]
+        self.assertEqual(stated_time(history, LAB, TITLES, NOW), (None, True))
 
     def test_pasted_multi_line_text_is_not_the_students_own_words(self) -> None:
         """Document text pasted into the chat does not set a deadline time."""

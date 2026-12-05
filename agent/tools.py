@@ -76,7 +76,7 @@ from .sources import (
     stored_text,
     validate_quote,
 )
-from .stated_time import CLOCK_TIME, RECENT_MESSAGES, stated_time
+from .stated_time import CLOCK_TIME, LOOSE_TIME, RECENT_MESSAGES, stated_time
 
 logger = logging.getLogger(__name__)
 
@@ -1083,7 +1083,10 @@ def _stated_due_time(
     """
     if CLOCK_TIME.search(ctx.message) is not None:
         return due_time, False
-    remembered, unclear = _remembered_time(ctx, task)
+    # A time this turn that the detector cannot read ("Friday at 5") is still a
+    # time the student gave now: an earlier one must not stand in for it.
+    loose = LOOSE_TIME.search(ctx.message) is not None
+    remembered, unclear = (None, False) if loose else _remembered_time(ctx, task)
     if due_time is None:
         return remembered, remembered is not None
     if remembered is not None and (remembered.hour, remembered.minute) == (
