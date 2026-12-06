@@ -1,0 +1,159 @@
+.deadline-map {
+  margin-top: 1.25rem;
+  padding: clamp(0.65rem, 2vw, 1.1rem);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.deadline-map h3 {
+  margin: 0;
+  font: 500 1.45rem var(--serif);
+}
+
+.deadline-map__scroll {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+}
+
+.deadline-map__timeline {
+  min-width: 39rem;
+}
+
+.deadline-map__row {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: 0.25rem;
+  align-items: stretch;
+  padding: 0.3rem;
+  background: var(--fog);
+}
+
+.deadline-map__row + .deadline-map__row {
+  border-top: 1px solid var(--line);
+}
+
+.deadline-map__row > div {
+  display: grid;
+  grid-template-columns: repeat(14, minmax(0, 1fr));
+  align-items: stretch;
+  text-align: center;
+}
+
+.deadline-map__dates span {
+  align-self: end;
+  padding: 0.1rem;
+  font-size: 0.7rem;
+  color: var(--ink-soft);
+}
+
+.deadline-map__row button {
+  position: sticky;
+  left: 0.3rem;
+  z-index: 1;
+  padding: 0.4rem 0.55rem;
+  background: var(--paper);
+  border-inline-start: 3px solid var(--c0-edge);
+  text-align: start;
+  font-size: 0.82rem;
+}
+
+.deadline-map__strip span {
+  display: grid;
+  place-items: center;
+  border-inline-start: 1px solid var(--line);
+}
+
+.deadline-map__strip [data-study="true"] {
+  background: var(--c0-bg);
+}
+
+.deadline-map__strip [data-due="true"] {
+  color: var(--on-pine);
+  background: var(--pine);
+}
+
+.deadline-map [aria-pressed="true"] {
+  background: var(--pine);
+  border-color: var(--pine);
+  color: var(--on-pine);
+}
+
+.deadline-map button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--pine-strong);
+}
+
+.deadline-map__detail,
+.deadline-map__picker {
+  margin-top: 0.8rem;
+  padding: 0.75rem;
+  background: var(--fog);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+}
+
+.deadline-map__detail h4,
+.deadline-map__picker h4 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.deadline-map__detail p,
+.deadline-map__picker p {
+  margin-block: 0.35rem;
+}
+
+.deadline-map__relations,
+.deadline-map__choices,
+.deadline-map__sessions li {
+  display: flex;
+  gap: 0.35rem 0.5rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+
+.deadline-map__choices {
+  margin-block: 0.5rem;
+}
+
+.deadline-map__choices button,
+.deadline-map__sessions button.secondary {
+  min-height: 2.75rem;
+  padding: 0.4rem 0.6rem;
+  font-size: 0.82rem;
+}
+
+.deadline-map__choices small {
+  display: block;
+  font-weight: 400;
+}
+
+.deadline-map__sessions {
+  margin: 0.4rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.deadline-map__sessions li {
+  justify-content: space-between;
+  margin: 0;
+  padding-block: 0.25rem;
+}
+
+.deadline-map__sessions li + li {
+  border-top: 1px solid var(--line);
+}
+
+.deadline-map__slot:not(:empty) {
+  margin-block: 0.6rem;
+  padding: 0.4rem 0.6rem;
+  border-inline-start: 3px solid var(--pine);
+  background: var(--paper);
+}
+
+.weekly-schedule .grid-block.assignment-highlight,
+.weekly-schedule .agenda-block.assignment-highlight {
+  outline: 2px solid var(--pine);
+  outline-offset: -2px;
+}

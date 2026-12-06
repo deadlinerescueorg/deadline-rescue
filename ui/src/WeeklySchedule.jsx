@@ -29,12 +29,17 @@ import {
 } from "./plan.js";
 import { dateTimeFormat } from "./i18n/format.js";
 import { t, useI18n } from "./i18n/index.js";
+import MoveSessionDialog from "./MoveSessionDialog.jsx";
+import { overlapsPin, pinId, pinReasons } from "./planPins.js";
+import WeekPlayhead from "./WeekPlayhead.jsx";
 import { timeOfDay, zonedToIso } from "./time.js";
 import useMediaQuery from "./useMediaQuery.js";
 import "./WeeklySchedule.css";
 
 const DAYS_PER_WEEK = 7;
 const MINUTES_PER_DAY = 24 * 60;
+const SLOT_MINUTES = 30;
+const MINUTE_MS = 60000;
 /** The grid always shows at least this span of the day. */
 const DEFAULT_FIRST_HOUR = 8;
 const DEFAULT_LAST_HOUR = 21;
@@ -105,8 +110,7 @@ function dayAndTime(iso, timeZone) {
 /**
  * Lay out one week: what falls on each day, and the hours worth showing.
  */
-function layout({ days, timeZone, sessions, busy, tasks, changes, awaiting }) {
-  const blocks = mergeSessions(sessions);
+function layout({ days, timeZone, blocks, busy, tasks, changes, awaiting }) {
   const movedFrom = new Map(
     (changes?.moved ?? []).map((m) => [sessionKey(m.current), m.previous]),
   );
@@ -160,7 +164,7 @@ function layout({ days, timeZone, sessions, busy, tasks, changes, awaiting }) {
       first = Math.min(first, item.from);
       last = Math.max(last, item.to);
     }
-    return { ...day, items };
+    return { ...day, bounds, items };
   });
   return {
     columns,
@@ -180,6 +184,10 @@ function layout({ days, timeZone, sessions, busy, tasks, changes, awaiting }) {
  * @param {Set<string>} [props.awaiting] `checkInKey`s of finished sessions
  *   still waiting for a check-in; each gets a gentle "How did it go?" link.
  * @param {boolean} [props.compact] Force the one-day agenda view.
+ * @param {Date} [props.now] Current time for identifying future sessions.
+ * @param {Function} [props.requestMove] Preview or confirm a move.
+ * @param {boolean} [props.moveDisabled] Another planner request is active.
+ * @param {Function} [props.onMoveSaved] Adopt the confirmed draft.
  */
 export default function WeeklySchedule({
   startDate,
@@ -190,39 +198,122 @@ export default function WeeklySchedule({
   busy = [],
   awaiting,
   compact,
+  now,
+  requestMove,
+  moveDisabled,
+  onMoveSaved,
+  highlightedTask,
+  initialDay,
+  pins = [],
+  pinConflicts,
+  onPin,
+  playheadTasks,
+  checkIns = [],
 }) {
   const { t } = useI18n();
-  const [week, setWeek] = useState(0);
+  const [week, setWeek] = useState(() =>
+    initialDay && weekDays(startDate, 1).some(({ key }) => key === initialDay)
+      ? 1
+      : 0,
+  );
+  const [projection, setProjection] = useState(null);
+  const [selection, setSelection] = useState(null);
+  const [movedDay, setMovedDay] = useState(null);
   const titleId = useId();
+  const heading = useRef(null);
   const narrow = useMediaQuery("(max-width: 700px)");
   const agenda = compact ?? narrow;
-  const days = weekDays(startDate, week);
+  const shownWeek = projection
+    ? Number(weekDays(startDate, 1).some(({ key }) => key === projection.day))
+    : week;
+  const days = weekDays(startDate, shownWeek);
   const byTask = new Map((tasks ?? []).map((task) => [task.id, task]));
   const colors = colorSlots(tasks);
+  const checkedKeys = new Set(
+    checkIns.map(({ task_id, start }) => checkInKey(task_id, start)),
+  );
+  const blocks = mergeSessions(sessions);
+  const isChecked = ({ task_id, start }) =>
+    checkedKeys.has(checkInKey(task_id, start));
   const { columns, firstHour, lastHour } = layout({
     days,
     timeZone,
-    sessions,
+    blocks,
     busy,
     tasks,
     changes,
     awaiting,
   });
+  for (const { items } of columns) {
+    for (const item of items) {
+      if (item.kind !== "study") continue;
+      item.highlighted = item.block.task_id === highlightedTask;
+      item.pin = pins.find((pin) => overlapsPin(item.block, pin));
+      item.pinConflict =
+        item.pin && pinReasons(item.pin, pinConflicts, timeZone).length > 0;
+      item.onPin =
+        onPin &&
+        !moveDisabled &&
+        !isChecked(item.block) &&
+        (item.pin || Date.parse(item.block.start) >= now?.getTime()) &&
+        (() => onPin(item.pin ?? item.block, !item.pin));
+      if (item.pinConflict) {
+        item.onPin = () => document.getElementById(pinId(item.pin))?.focus();
+      }
+      item.projected =
+        projection &&
+        !isChecked(item.block) &&
+        Date.parse(item.block.start) >= now?.getTime() &&
+        Date.parse(item.block.end) <= projection.cutoff;
+    }
+  }
   const empty = columns.every(
     (day) => !day.items.some((i) => i.kind === "study"),
   );
 
+  function canMove(block) {
+    return Boolean(
+      requestMove &&
+      !moveDisabled &&
+      !isChecked(block) &&
+      Date.parse(block.start) >= now?.getTime() &&
+      !pins.some((pin) => overlapsPin(block, pin)),
+    );
+  }
+
+  function beginMove(block, target) {
+    if (canMove(block)) setSelection({ block, target });
+  }
+
+  function showWeek(index) {
+    setProjection(null);
+    setMovedDay(null);
+    setWeek(index);
+  }
+
+  function finishMove(draft, target) {
+    setProjection(null);
+    const day = localDay(target, timeZone);
+    setWeek(weekDays(startDate, 0).some(({ key }) => key === day) ? 0 : 1);
+    setMovedDay({ day, version: draft.version_id });
+    setSelection(null);
+    onMoveSaved(draft);
+    heading.current?.focus();
+  }
+
   return (
     <section aria-labelledby={titleId} className="weekly-schedule">
       <div className="weekly-schedule__head">
-        <h3 id={titleId}>{t("weeklySchedule.title")}</h3>
+        <h3 id={titleId} ref={heading} tabIndex={-1}>
+          {t("weeklySchedule.title")}
+        </h3>
         <div className="weekly-schedule__weeks">
           <button
             type="button"
             className="secondary icon"
             aria-label={t("weeklySchedule.previousWeek")}
-            disabled={week === 0}
-            onClick={() => setWeek(0)}
+            disabled={shownWeek === 0}
+            onClick={() => showWeek(0)}
           >
             ‹
           </button>
@@ -233,8 +324,8 @@ export default function WeeklySchedule({
             type="button"
             className="secondary icon"
             aria-label={t("weeklySchedule.nextWeek")}
-            disabled={week === 1}
-            onClick={() => setWeek(1)}
+            disabled={shownWeek === 1}
+            onClick={() => showWeek(1)}
           >
             ›
           </button>
@@ -243,26 +334,71 @@ export default function WeeklySchedule({
       <p className="weekly-schedule__zone">
         {t("weeklySchedule.zone", { zone: zoneName(timeZone) })}
       </p>
+      {requestMove &&
+        !agenda &&
+        columns.some((day) =>
+          day.items.some(
+            (item) => item.kind === "study" && canMove(item.block),
+          ),
+        ) && (
+          <p className="weekly-schedule__drag-hint">
+            {t("weeklySchedule.move.dragHint")}
+          </p>
+        )}
+      {playheadTasks && (
+        <WeekPlayhead
+          startDate={startDate}
+          timeZone={timeZone}
+          tasks={playheadTasks}
+          sessions={blocks
+            .filter((block) => !isChecked(block))
+            .flatMap((block) => block.parts)}
+          now={now}
+          projection={projection}
+          onScrub={setProjection}
+        />
+      )}
       {agenda ? (
         <Agenda
-          key={week}
+          key={`${shownWeek}:${projection?.day ?? movedDay?.version ?? ""}`}
+          initialDay={projection?.day ?? movedDay?.day ?? initialDay}
           columns={columns}
           timeZone={timeZone}
           byTask={byTask}
           colors={colors}
+          canMove={canMove}
+          onMove={beginMove}
         />
       ) : (
         <TimeGrid
           columns={columns}
+          playheadDay={projection?.day}
           firstHour={firstHour}
           lastHour={lastHour}
           timeZone={timeZone}
           byTask={byTask}
           colors={colors}
+          canMove={canMove}
+          onMove={beginMove}
         />
       )}
       {empty && <p role="status">{t("weeklySchedule.empty")}</p>}
       <ChangeList changes={changes} byTask={byTask} timeZone={timeZone} />
+      {selection && requestMove && (
+        <MoveSessionDialog
+          source={selection.block}
+          initialTarget={selection.target}
+          title={
+            byTask.get(selection.block.task_id)?.title ??
+            t("weeklySchedule.studySession")
+          }
+          startDate={startDate}
+          timeZone={timeZone}
+          request={requestMove}
+          onCancel={() => setSelection(null)}
+          onSaved={finishMove}
+        />
+      )}
     </section>
   );
 }
@@ -273,7 +409,17 @@ function hourLabel(hour) {
 }
 
 /** Seven day columns on a shared hour scale. */
-function TimeGrid({ columns, firstHour, lastHour, timeZone, byTask, colors }) {
+function TimeGrid({
+  columns,
+  playheadDay,
+  firstHour,
+  lastHour,
+  timeZone,
+  byTask,
+  colors,
+  canMove,
+  onMove,
+}) {
   const { t } = useI18n();
   const hours = Math.max(1, lastHour - firstHour);
   const span = hours * 60;
@@ -281,6 +427,69 @@ function TimeGrid({ columns, firstHour, lastHour, timeZone, byTask, colors }) {
     top: `${((from - firstHour * 60) / span) * 100}%`,
     height: `${(Math.max(to - from, 0) / span) * 100}%`,
   });
+  const dragged = useRef(null);
+  const [hover, setHover] = useState(null);
+
+  function dragStart(event, item) {
+    const { top, height } = event.currentTarget.getBoundingClientRect();
+    const offset = ((event.clientY - top) / height) * (item.to - item.from);
+    dragged.current = { block: item.block, offset };
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", "");
+  }
+
+  function dragEnd() {
+    dragged.current = null;
+    setHover(null);
+  }
+
+  function dropSlot(event, day) {
+    if (!dragged.current) return null;
+    const { top, height } = event.currentTarget.getBoundingClientRect();
+    const minutes = firstHour * 60 + ((event.clientY - top) / height) * span;
+    const nearest =
+      Math.round((minutes - dragged.current.offset) / SLOT_MINUTES) *
+      SLOT_MINUTES;
+    const last = Math.min(
+      lastHour * 60,
+      (day.bounds.end - day.bounds.start) / MINUTE_MS,
+    );
+    const minute = Math.min(
+      last - SLOT_MINUTES,
+      Math.max(firstHour * 60, nearest),
+    );
+    const { block } = dragged.current;
+    const duration =
+      (Date.parse(block.end) - Date.parse(block.start)) / MINUTE_MS;
+    return {
+      minute,
+      instant: day.bounds.start + minute * MINUTE_MS,
+      end: Math.min(last, minute + duration),
+    };
+  }
+
+  function dragOver(event, day) {
+    const slot = dropSlot(event, day);
+    if (!slot) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    setHover((current) =>
+      current?.day === day.key && current.minute === slot.minute
+        ? current
+        : { ...slot, day: day.key },
+    );
+  }
+
+  function drop(event, day) {
+    const slot = dropSlot(event, day);
+    if (!slot) return;
+    event.preventDefault();
+    const { block } = dragged.current;
+    dragEnd();
+    if (slot.instant !== Date.parse(block.start))
+      onMove(block, new Date(slot.instant).toISOString());
+  }
+
   return (
     <div
       className="weekly-schedule__scroll"
@@ -298,7 +507,11 @@ function TimeGrid({ columns, firstHour, lastHour, timeZone, byTask, colors }) {
         </ol>
         <ol className="time-grid__days">
           {columns.map((day) => (
-            <li key={day.key} className="time-grid__day">
+            <li
+              key={day.key}
+              className="time-grid__day"
+              data-playhead={playheadDay === day.key}
+            >
               <h4>
                 <time dateTime={day.key}>
                   <span className="visually-hidden">
@@ -312,7 +525,19 @@ function TimeGrid({ columns, firstHour, lastHour, timeZone, byTask, colors }) {
                   </span>
                 </time>
               </h4>
-              <ol className="time-grid__column">
+              {/* The Move session button and date/time fields provide keyboard access. */}
+              {/* eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions */}
+              <ol
+                className="time-grid__column"
+                onDragOver={(event) => dragOver(event, day)}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget))
+                    setHover((current) =>
+                      current?.day === day.key ? null : current,
+                    );
+                }}
+                onDrop={(event) => drop(event, day)}
+              >
                 {day.items.map((item, i) => (
                   <GridItem
                     key={i}
@@ -321,8 +546,21 @@ function TimeGrid({ columns, firstHour, lastHour, timeZone, byTask, colors }) {
                     timeZone={timeZone}
                     byTask={byTask}
                     colors={colors}
+                    canMove={canMove}
+                    onMove={onMove}
+                    onDragStart={(event) => dragStart(event, item)}
+                    onDragEnd={dragEnd}
                   />
                 ))}
+                {hover?.day === day.key && (
+                  <li
+                    aria-hidden="true"
+                    className="time-grid__drop-slot"
+                    style={position(hover.minute, hover.end)}
+                  >
+                    {clock(new Date(hover.instant), timeZone)}
+                  </li>
+                )}
               </ol>
             </li>
           ))}
@@ -333,7 +571,17 @@ function TimeGrid({ columns, firstHour, lastHour, timeZone, byTask, colors }) {
 }
 
 /** One block, busy time or deadline, positioned on the grid. */
-function GridItem({ item, style, timeZone, byTask, colors }) {
+function GridItem({
+  item,
+  style,
+  timeZone,
+  byTask,
+  colors,
+  canMove,
+  onMove,
+  onDragStart,
+  onDragEnd,
+}) {
   const { t, tRich } = useI18n();
   if (item.kind === "busy") {
     const { start, end } = item.interval;
@@ -380,11 +628,24 @@ function GridItem({ item, style, timeZone, byTask, colors }) {
       timeZone={timeZone}
       task={byTask.get(item.block.task_id)}
       color={colors.get(item.block.task_id) ?? 0}
+      onMove={canMove(item.block) ? onMove : undefined}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
     />
   );
 }
 
-function StudyBlock({ item, style, timeZone, task, color, asRow = false }) {
+function StudyBlock({
+  item,
+  style,
+  timeZone,
+  task,
+  color,
+  asRow = false,
+  onMove,
+  onDragStart,
+  onDragEnd,
+}) {
   const { t } = useI18n();
   const { block, moved, isNew, waiting } = item;
   const title = task?.title ?? t("weeklySchedule.studySession");
@@ -399,14 +660,31 @@ function StudyBlock({ item, style, timeZone, task, color, asRow = false }) {
         ? t("weeklySchedule.movedFrom", { when })
         : "";
   let className = asRow ? "agenda-block" : "grid-block";
+  const draggable = Boolean(onMove && !asRow);
+  const pinAction = item.pinConflict
+    ? "inspectPin"
+    : item.pin
+      ? "unpin"
+      : "pin";
+  if (onMove) className += " can-move";
+  if (item.highlighted) className += " assignment-highlight";
+  if (item.projected) className += " projection-complete";
+  if (item.pin) className += " study-pin";
+  if (item.pinConflict) className += " study-pin-conflict";
+  if (item.onPin) className += " has-pin-action";
   if (minutes <= 30 && !asRow) className += " short";
   if (moved.length) className += " moved";
   else if (isNew) className += " added";
   return (
+    // Keyboard and touch users get the Move session button inside the block.
+    // eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions
     <li
       className={className}
       style={style}
       data-color={color}
+      draggable={draggable}
+      onDragStart={draggable ? onDragStart : undefined}
+      onDragEnd={draggable ? onDragEnd : undefined}
       title={`${title}\n${time}${movedText ? `\n${movedText}` : ""}`}
     >
       <strong className="block-title">
@@ -421,6 +699,38 @@ function StudyBlock({ item, style, timeZone, task, color, asRow = false }) {
       </strong>
       <span className="block-time">{time}</span>
       {task?.course && asRow && <small>{task.course}</small>}
+      {item.onPin && (
+        <button
+          type="button"
+          className="secondary block-pin"
+          aria-pressed={item.pinConflict ? undefined : Boolean(item.pin)}
+          aria-label={t(`weekControls.${pinAction}Label`, { title, time })}
+          onClick={item.onPin}
+        >
+          {asRow ? (
+            t(`weekControls.${pinAction}`)
+          ) : (
+            <span aria-hidden="true">
+              {item.pinConflict ? "!" : item.pin ? "◆" : "◇"}
+            </span>
+          )}
+        </button>
+      )}
+      {onMove && (
+        <button
+          type="button"
+          className="secondary block-move"
+          aria-label={t("weeklySchedule.move.label", { title, time })}
+          title={t("weeklySchedule.move.title")}
+          onClick={() => onMove(block)}
+        >
+          {asRow ? (
+            t("weeklySchedule.move.title")
+          ) : (
+            <span aria-hidden="true">↔</span>
+          )}
+        </button>
+      )}
       {waiting && (
         <a className="tag tag--ask" href="#session-checkins">
           {t("weeklySchedule.howDidItGo")}
@@ -442,12 +752,23 @@ function StudyBlock({ item, style, timeZone, task, color, asRow = false }) {
 }
 
 /** One day at a time, for small screens. */
-function Agenda({ columns, timeZone, byTask, colors }) {
+function Agenda({
+  columns,
+  timeZone,
+  byTask,
+  colors,
+  initialDay,
+  canMove,
+  onMove,
+}) {
   const { t, tRich } = useI18n();
   const firstBusy = columns.findIndex((d) =>
     d.items.some((i) => i.kind === "study"),
   );
-  const [index, setIndex] = useState(Math.max(0, firstBusy));
+  const initialIndex = columns.findIndex((day) => day.key === initialDay);
+  const [index, setIndex] = useState(
+    initialIndex >= 0 ? initialIndex : Math.max(0, firstBusy),
+  );
   const touch = useRef(null);
   const day = columns[index];
   const move = (step) =>
@@ -501,6 +822,7 @@ function Agenda({ columns, timeZone, byTask, colors }) {
                 timeZone={timeZone}
                 task={byTask.get(item.block.task_id)}
                 color={colors.get(item.block.task_id) ?? 0}
+                onMove={canMove(item.block) ? onMove : undefined}
                 asRow
               />
             ) : item.kind === "busy" ? (

@@ -73,7 +73,7 @@ import SettingsDrawer from "./SettingsDrawer.jsx";
 import StudyLimits from "./StudyLimits.jsx";
 import { deviceTimeZone, formatInstant, localToday } from "./time.js";
 
-const EMPTY_WORKSPACE = { tasks: [], busy: [], plans: [] };
+const EMPTY_WORKSPACE = { tasks: [], busy: [], plans: [], pins: [] };
 const NO_FEEDBACK = { section: "", status: "", error: "" };
 const NO_PLAN = { phase: "none", sessions: [], excluded: 0 };
 /** Catalog keys of the three steps, in order. */
@@ -86,6 +86,7 @@ function workspaceShape(data) {
     tasks: Array.isArray(data?.tasks) ? data.tasks : [],
     busy: Array.isArray(data?.busy) ? data.busy : [],
     plans: Array.isArray(data?.plans) ? data.plans : [],
+    pins: Array.isArray(data?.pins) ? data.pins : [],
   };
 }
 
@@ -145,6 +146,8 @@ export default function App() {
   const [planNotice, setPlanNotice] = useState("");
   // The latest validated draft from the assistant (or restored on load).
   const [agentDraft, setAgentDraft] = useState(null);
+  // Incoming drafts remount the panel. Saving an edit inside it keeps its state.
+  const [incomingDraftVersion, setIncomingDraftVersion] = useState("");
   // What the schedule panel shows, for the summary at the top.
   const [planState, setPlanState] = useState(NO_PLAN);
   // The last plan left some work short, so the next one asks for triage too.
@@ -269,6 +272,7 @@ export default function App() {
         );
         if (draft) {
           setAgentDraft(draft);
+          setIncomingDraftVersion(draft.version_id);
           setStart(draft.start_date);
           setTz(draft.timezone);
           setPreviousVersion(draft.version_id);
@@ -659,6 +663,22 @@ export default function App() {
     );
   }
 
+  function applyStepLink(versionPath, proposal, retry) {
+    return run("step-link", async () => {
+      let status;
+      try {
+        status = await requestJson(`${versionPath}/apply-link`, json(proposal));
+      } catch (error) {
+        if (error.status === 409) retry();
+        throw error;
+      }
+      await refresh();
+      setTriageWanted(status === "triage");
+      setReplanWanted(true);
+      return t("weekControls.linkSaved");
+    });
+  }
+
   /** Mark a task as an exam or quiz (or back to an assignment). */
   function setKind(task, kind) {
     return run(
@@ -889,6 +909,7 @@ export default function App() {
     (preview) => {
       showDraftVersion(preview.version_id, preview.history_entry);
       setAgentDraft(preview);
+      setIncomingDraftVersion(preview.version_id);
     },
     [showDraftVersion],
   );
@@ -1246,8 +1267,9 @@ export default function App() {
                       <SectionStatus section="review" feedback={feedback} />
                     )}
                     {planNotice && <p className="attention">{planNotice}</p>}
+                    <SectionStatus section="step-link" feedback={feedback} />
                     <ScheduleDraft
-                      key={`${generation}:${workspaceRevision}:${start}:${tz}:${agentDraft?.version_id ?? ""}`}
+                      key={`${generation}:${workspaceRevision}:${start}:${tz}:${incomingDraftVersion}`}
                       startDate={start}
                       timeZone={tz}
                       tasks={tasks}
@@ -1276,6 +1298,11 @@ export default function App() {
                       checkIns={checkIns}
                       onCheckedIn={recordCheckIn}
                       onOpenRest={openRestSettings}
+                      onApplyLink={applyStepLink}
+                      pins={saved.pins}
+                      onPins={(pins) =>
+                        setSaved((current) => ({ ...current, pins }))
+                      }
                     />
                   </section>
                 </ErrorBoundary>

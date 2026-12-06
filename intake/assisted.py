@@ -115,7 +115,8 @@ NOTE_TITLE = NOTES.en["title"]
 EXTRACTION_MAX_TOKENS = 16_384
 # OpenRouter's ``reasoning`` request field. Without a cap a reasoning model
 # spent the whole budget thinking and answered nothing (seen on a real_dev
-# table with a free model); the cap leaves room for the JSON answer.
+# table with a free model); the cap leaves room for the JSON answer. The client
+# sends it only to models the OpenRouter catalog lists as reasoning by default.
 REASONING_TOKENS = 4_096
 EXTRACTION_TIMEOUT_ENV = "DEADLINE_EXTRACT_TIMEOUT"
 # A live gemini-3-flash-preview call took 49.6 s on a one-line input, and a
