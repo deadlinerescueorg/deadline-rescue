@@ -80,6 +80,10 @@
   color: var(--on-pine);
 }
 
+.deadline-map button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--pine-strong);
+}
+
 .deadline-map__detail,
 .deadline-map__picker {
   margin-top: 0.8rem;
