@@ -72,7 +72,15 @@ test("scrub the plan, preserve a pinned block and preview a dragged step link", 
   await page.reload();
 
   const map = page.getByRole("region", { name: "Deadline map" });
-  await map.getByRole("button", { name: "Link assignment steps" }).click();
+  const linkButton = map.getByRole("button", { name: "Link assignment steps" });
+  await linkButton.click();
+  await expect(linkButton).toHaveAttribute("aria-pressed", "true");
+  // The pointer stays over the selected button after clicking.
+  await expect
+    .soft(linkButton)
+    .toHaveCSS("background-color", "rgb(23, 61, 51)", {
+      timeout: 1500,
+    });
   const reading = map.getByRole("button", {
     name: "Reading Reflection",
     exact: true,
@@ -131,11 +139,11 @@ test("scrub the plan, preserve a pinned block and preview a dragged step link", 
     await preview.getByRole("button", { name: "Save link and replan" }).click();
     expect((await saved).ok()).toBeTruthy();
     await expect(
-      page.getByText("Step link saved. Updating your plan."),
-    ).toBeVisible();
-    await expect(
       page.getByRole("button", { name: "Approve this plan" }),
     ).toBeVisible();
+    await expect(
+      page.getByText("Step link saved.", { exact: true }),
+    ).toBeVisible({ timeout: 1500 });
     const updated = await (
       await page.request.get("/api/intake/workspace")
     ).json();

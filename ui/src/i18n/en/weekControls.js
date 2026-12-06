@@ -16,7 +16,7 @@ export default {
   "weekControls.linkPreview": "Preview step order",
   "weekControls.order": "{earlier} comes before {later}.",
   "weekControls.applyLink": "Save link and replan",
-  "weekControls.linkSaved": "Step link saved. Updating your plan.",
+  "weekControls.linkSaved": "Step link saved.",
   "weekControls.previewCalendar": "View the revised calendar",
   "weekControls.playhead": "Week playhead",
   "weekControls.through": "Project through end of day",
