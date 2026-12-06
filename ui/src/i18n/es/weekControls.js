@@ -18,7 +18,7 @@ export default {
   "weekControls.linkPreview": "Vista previa del orden",
   "weekControls.order": "{earlier} va antes de {later}.",
   "weekControls.applyLink": "Guardar vínculo y replanificar",
-  "weekControls.linkSaved": "Se guardó el vínculo. Actualizando tu plan.",
+  "weekControls.linkSaved": "Se guardó el vínculo.",
   "weekControls.previewCalendar": "Ver el calendario actualizado",
   "weekControls.playhead": "Proyección semanal",
   "weekControls.through": "Proyectar hasta el final del día",
