@@ -19,6 +19,7 @@ Introduction to Designing LLM Agents (Fall 2026).
 - [Design document](docs/design.md): architecture, decision flow, guardrails,
   proposal mapping, results and limitations
 - [Final project proposal](docs/proposal.md) ([PDF](docs/proposal.pdf))
+- Presentation slides ([PDF](docs/slides/deadline-rescue-slides.pdf), [PowerPoint](docs/slides/deadline-rescue-slides.pptx))
 
 ![The plan view: a one-line summary ("You're on track."), the next session and today's sessions next to the planning assistant](docs/screenshots/plan.png)
 
@@ -467,6 +468,7 @@ python -m evaluation.agent.live --provider gemini --model gemini-3-flash-preview
 | [docs/architecture.md](docs/architecture.md) | One-page architecture overview with diagrams |
 | [docs/demo.md](docs/demo.md) | Live demo runbook: seed script, three scenarios, fallback and reset |
 | [docs/proposal.md](docs/proposal.md) | Final project proposal ([PDF](docs/proposal.pdf)) |
+| [docs/slides/](docs/slides/deadline-rescue-slides.pdf) | Presentation slides with speaker notes ([PowerPoint](docs/slides/deadline-rescue-slides.pptx)) |
 | [ui/README.md](ui/README.md) | Web interface: development server, layout, checks |
 | [intake/README.md](intake/README.md) | Intake setup, sample walkthrough and API |
 | [docs/intake.md](docs/intake.md) | Intake and memory design, upload transcript |
