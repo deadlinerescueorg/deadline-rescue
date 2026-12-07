@@ -319,7 +319,13 @@ export default function WeeklySchedule({
   }
 
   const replay = moves.length
-    ? { moves, activeIndex, run: replaySelection?.run, openMove, panelId: replayId }
+    ? {
+        moves,
+        activeIndex,
+        run: replaySelection?.run,
+        openMove,
+        panelId: replayId,
+      }
     : null;
 
   function canMove(block) {
