@@ -57,6 +57,7 @@ import ErrorBoundary from "./ErrorBoundary.jsx";
 import Hero from "./Hero.jsx";
 import { t, useI18n } from "./i18n/index.js";
 import { resolveLanguage } from "./i18n/language.js";
+import LiveWhatIf from "./LiveWhatIf.jsx";
 import { loadModelKey } from "./modelKey.js";
 import { useOffline, writesBlocked } from "./offline.js";
 import { clearOfflineData } from "./serviceWorker.js";
@@ -1267,6 +1268,33 @@ export default function App() {
                       <SectionStatus section="review" feedback={feedback} />
                     )}
                     {planNotice && <p className="attention">{planNotice}</p>}
+                    {tasks.length > 0 && (
+                      <LiveWhatIf
+                        key={JSON.stringify([
+                          generation,
+                          workspaceRevision,
+                          start,
+                          tz,
+                          previousVersion,
+                        ])}
+                        startDate={start}
+                        timeZone={tz}
+                        tasks={tasks}
+                        busy={saved.busy}
+                        disabled={busy}
+                        run={(section, task) =>
+                          run(section, task, (error) =>
+                            error ? null : headings.plan.current,
+                          )
+                        }
+                        onSaved={async (status) => {
+                          await refresh();
+                          setTriageWanted(status === "triage");
+                          setReplanWanted(true);
+                        }}
+                      />
+                    )}
+                    <SectionStatus section="live-what-if" feedback={feedback} />
                     <SectionStatus section="step-link" feedback={feedback} />
                     <ScheduleDraft
                       key={`${generation}:${workspaceRevision}:${start}:${tz}:${incomingDraftVersion}`}
