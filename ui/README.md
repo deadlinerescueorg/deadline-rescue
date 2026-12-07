@@ -53,3 +53,18 @@ Setup: install the browser once with `npx playwright install chromium` (CI adds 
 On a failure CI uploads the `playwright-report` artifact (HTML report and traces). Locally only the list reporter runs; use `npm run test:e2e -- --reporter=html` and then `npx playwright show-report` to open a report.
 
 Sample files for trying the upload flow are in [`../examples/`](../examples/); the walkthrough is in the [intake README](../intake/README.md#try-the-development-example).
+
+## Map of ui/
+
+| Path                   | Purpose                                                                                                                                      |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `package.json`         | Dependencies and scripts: `dev`, `build`, `lint`, `format`, `format:check`, `test` (Vitest), `test:watch`, `test:e2e` (Playwright), `icons`. |
+| `package-lock.json`    | Locked npm dependency tree (CI installs with `npm ci`).                                                                                      |
+| `vite.config.js`       | Vite and Vitest setup: React JSX, `/api` proxy to port 8000 in dev, service worker build manifest.                                           |
+| `eslint.config.js`     | ESLint flat config: recommended, React Hooks, React Refresh, JSX accessibility, Prettier compatibility.                                      |
+| `playwright.config.js` | Playwright config: builds the UI and starts the demo server for the end-to-end specs.                                                        |
+| `index.html`           | Page shell: manifest and icon links, `theme-init.js`, and the `src/main.jsx` entry.                                                          |
+| `scripts/`             | `generate-icons.mjs`, which renders `public/icons/` (run with `npm run icons`).                                                              |
+| `public/`              | Static files copied to the build: manifests, service worker, theme script, icons. See [public/README.md](public/README.md).                  |
+| `src/`                 | Application source and unit tests. See [src/README.md](src/README.md); translations are in [src/i18n/README.md](src/i18n/README.md).         |
+| `e2e/`                 | Playwright specs and helpers. See [e2e/README.md](e2e/README.md).                                                                            |

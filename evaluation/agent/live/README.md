@@ -27,7 +27,7 @@ inconclusive. Only variable names are used; the report holds no key.
 
 ## What is measured
 
-Live mode runs 24 of the 33 scenarios. It skips 9:
+Live mode runs 27 of the 36 scenarios. It skips 9:
 
 - 7 scripted-only scenarios, which simulate provider failures or depend on
   attacker-supplied IDs, so a real model cannot reproduce them:
