@@ -37,7 +37,7 @@ by them. Details and the git evidence are in
 
 | Member | Role | Built | Handoff |
 | --- | --- | --- | --- |
-| Kaitlyn Bassford ([@dpologdvinity](https://github.com/dpologdvinity)) | Person 3: agent, UI, integration | The agent (turn loop, tools, guardrails, proposals, identity, bring-your-own-key chat), the React UI, integration of all three parts, the demo seeder, all four evaluations' harnesses, CI and repository settings, plus most later features (check-ins, pace learning, calendar feed, triage, Spanish, offline app) | [docs/agent.md](docs/agent.md) |
+| Kaitlyn Bassford ([@dpologdvinity](https://github.com/dpologdvinity)) | Person 3: agent, UI, integration | The agent (turn loop, tools, guardrails, proposals, identity, bring-your-own-key chat), the React UI, integration of all three parts, the demo seeder, the agent and retrieval evaluations, the LLM scheduling baselines, the real-syllabus and Spanish intake splits, CI and repository settings, plus most later features (check-ins, pace learning, calendar feed, triage, Spanish, offline app) | [docs/agent.md](docs/agent.md) |
 | Yicheng Liu ([@TIMETSS](https://github.com/TIMETSS)) | Person 2: scheduling | CP-SAT feasibility solver, independent validator, replanning, plan versions, approval and `.ics` export, the 60-scenario planning evaluation | [docs/scheduling.md](docs/scheduling.md) |
 | Trisha Raji Srikanth ([@TrishaSrikanth-459](https://github.com/TrishaSrikanth-459)) | Person 1: intake and memory | Document and calendar parsing, review and confirmation, SQLite memory, plan history, the 24-bundle intake evaluation, the initial repository | [docs/intake.md](docs/intake.md) |
 
