@@ -61,7 +61,7 @@ reload once.
 1. `git pull` on `main`.
 2. `cd ui && npm ci && npm run build` (the server refuses to start without
    `ui/dist`).
-3. `python -m scripts.demo --rehearse` prints ten `PASS` lines. Anything else,
+3. `python -m scripts.demo --rehearse` prints eleven `PASS` lines. Anything else,
    stop and read the `FAIL` detail.
 4. Only if you will show chat: have your own Gemini key (from
    [Google AI Studio](https://aistudio.google.com/apikey)) or OpenRouter key
