@@ -27,6 +27,7 @@ export default function AppearanceSettings() {
   return (
     <section aria-labelledby={titleId} className="panel appearance">
       <h2 id={titleId}>{t("appearance.title")}</h2>
+      <p className="hint">{t("appearance.hint")}</p>
       <fieldset>
         <legend>{t("appearance.mode")}</legend>
         <div className="segmented">

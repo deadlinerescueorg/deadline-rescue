@@ -18,7 +18,9 @@ these seven steps and keep the rest for questions:
 4. **Scenario 3, part B, steps 1-4** (`?demo=loaded`): the overload that does
    not fit, the email asking for more time, then **Allow up to 6 h a day**.
 5. **Preview before you save** (`?demo=missed`): **Settings → Rest**, **Sunday**,
-   **Preview how this changes my week**, **Never mind**.
+   **Preview how this changes my week**, **Never mind**. (Settings is long;
+   the **Jump to** pills under its title, such as **Rest**, scroll straight to
+   a section.)
 6. **Relief touches:** the **This week** recap, then **Settings → Appearance**
    (Dark, a palette).
 7. **Spanish:** **Settings → Language → Español**, then back.

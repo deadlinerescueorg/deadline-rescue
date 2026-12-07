@@ -746,8 +746,27 @@ class DemoWorkspaces:
             "headers": [(k, v) for k, v in headers if k != b"cookie"]
             + [(b"cookie", cookie)],
         }
+        own = COOKIE_NAME.encode() + b"="
         if parse_qs(query.decode("latin-1")).get("demo", [""])[0] not in WORKSPACES:
-            await self.app(scope, receive, send)
+
+            async def unpinned(message: MutableMapping[str, Any]) -> None:
+                """Drop the app's own re-issue of the workspace cookie.
+
+                The app refreshes the cookie on every answer. A request the
+                previous page sent before the presenter opened another scenario
+                can answer after the new page's Set-Cookie and would put the
+                browser back in the old workspace, so only ``?demo=`` pages
+                ever set it.
+                """
+                if message["type"] == "http.response.start":
+                    message["headers"] = [
+                        (key, value)
+                        for key, value in message["headers"]
+                        if not (key.lower() == b"set-cookie" and value.startswith(own))
+                    ]
+                await send(message)
+
+            await self.app(scope, receive, unpinned)
             return
         set_cookie = cookie + b"; Path=/; HttpOnly; SameSite=Strict"
 
@@ -763,6 +782,7 @@ class DemoWorkspaces:
                     (key, value)
                     for key, value in message["headers"]
                     if key.lower() != b"cache-control"
+                    and not (key.lower() == b"set-cookie" and value.startswith(own))
                 ]
                 message["headers"] = [
                     *others,

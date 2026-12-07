@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from agent.messages import text as message_text
 from agent.sources import (
     NOT_FOUND_CORE,
     NOT_FOUND_REPLY,
@@ -210,8 +211,9 @@ class FullDocumentTests(AgentHarness):
             call("search_documents", {"query": "late policy"}), say("Nothing.")
         )
         result = self.chat("Late policy?")
+        # This workspace has no document of its own: the reply asks for one.
         self.assertNotIn("ten percent", model.tool_results()[0])
-        self.assertEqual(result["reply"], NOT_FOUND_REPLY)
+        self.assertEqual(result["reply"], message_text("en", "no_documents"))
 
     def test_deleted_document_is_no_longer_searched(self) -> None:
         """Deleting a saved document removes it from question answering."""
@@ -258,11 +260,13 @@ class QuotePageTests(unittest.TestCase):
 class QuotedAnswerTests(AgentHarness):
     """The full chat turn with a scripted model."""
 
-    def ask(self, *steps: Step) -> dict[str, Any]:
+    def ask(
+        self, *steps: Step, message: str = "What is the late policy for CHEM 101?"
+    ) -> dict[str, Any]:
         """Confirm a syllabus excerpt, script the model and ask a question."""
         self.confirm(assignment(excerpt=POLICY))
         self.script(*steps)
-        return self.chat("What is the late policy for CHEM 101?")
+        return self.chat(message)
 
     def test_grounded_answer_returns_validated_citations_only(self) -> None:
         """Good quotes are returned with their source; a forged one is dropped."""
@@ -357,10 +361,22 @@ class QuotedAnswerTests(AgentHarness):
     def test_made_up_quote_without_any_tool_is_neutralised(self) -> None:
         """A quotation the model invents with no tools is not shown as a quote."""
         result = self.ask(
-            say('The syllabus says "Late work is free forever, no questions asked."')
+            say('The handout says "Late work is free forever, no questions asked."'),
+            message="Tell me about my lab report.",
         )
         self.assertNotIn("free forever", result["reply"])
         self.assertIn(UNVERIFIED_QUOTE, result["reply"])
+
+    def test_made_up_policy_answer_without_any_tool_is_not_found(self) -> None:
+        """A policy question answered with an invented quote gets the fixed reply."""
+        result = self.ask(
+            say('The syllabus says "Late work is free forever, no questions asked."'),
+            say("It says late work is free forever."),
+        )
+        self.assertEqual(result["reply"], NOT_FOUND_REPLY)
+        self.assertEqual(result["citations"], [])
+        searches = [a for a in result["actions"] if a["name"] == "search_documents"]
+        self.assertEqual(len(searches), 1)
 
     def test_unrelated_verified_quote_does_not_launder_a_made_up_one(self) -> None:
         """Only quotes among this turn's citations survive in the reply."""
@@ -379,7 +395,9 @@ class QuotedAnswerTests(AgentHarness):
 
     def test_short_quoted_words_are_left_alone(self) -> None:
         """Scare quotes under 12 characters are not treated as citations."""
-        result = self.ask(say('Do not "panic" about it.'))
+        result = self.ask(
+            say('Do not "panic" about it.'), message="I feel behind on my lab."
+        )
         self.assertEqual(result["reply"], 'Do not "panic" about it.')
 
     def test_citation_shows_the_stored_text_not_the_folded_text(self) -> None:

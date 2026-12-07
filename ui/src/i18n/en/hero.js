@@ -2,6 +2,7 @@
 export default {
   "hero.next": "Next: {title}, {day} {time}",
   "hero.studySession": "Study session",
+  "hero.exploreDays": "Explore study days",
   "hero.replan": "Replan",
   "hero.makePlan": "Make my plan",
   "hero.addAssignment": "Add an assignment",

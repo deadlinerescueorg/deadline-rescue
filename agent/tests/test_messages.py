@@ -163,12 +163,15 @@ class SpanishTurnTests(AgentHarness):
         self.assertNotIn("drafted", result["reply"])
 
     def test_removed_quote_is_spanish(self) -> None:
-        """An invented quotation is replaced by the Spanish marker."""
+        """An invented quotation is replaced by the Spanish marker.
+
+        The message is not a policy question: a policy question with nothing
+        verified gets the whole not-found reply instead (see
+        ``test_agent_policy_guard``).
+        """
         self.confirm(assignment(excerpt=POLICY))
-        self.script(
-            say('El program dice "Las entregas tardías son gratis para siempre."')
-        )
-        result = self.chat_es("¿Cuál es la política de entregas tardías?")
+        self.script(say('El plan dice "Las entregas tardías son gratis para siempre."'))
+        result = self.chat_es("Cuéntame cómo va mi semana, por favor")
         self.assertIn(text("es", "unverified_quote"), result["reply"])
         self.assertNotIn("gratis para siempre", result["reply"])
 

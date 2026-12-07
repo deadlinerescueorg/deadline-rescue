@@ -368,18 +368,29 @@ class PinningTests(unittest.TestCase):
     """Requests land in a seeded workspace whatever cookie the browser holds."""
 
     def cookie_for(
-        self, query: bytes = b"", cookie: bytes | None = None, kind: str = "http"
+        self,
+        query: bytes = b"",
+        cookie: bytes | None = None,
+        kind: str = "http",
+        app_sets: list[bytes] | None = None,
     ) -> bytes | None:
-        """Send one request through the wrapper and return its Cookie header."""
+        """Send one request through the wrapper and return its Cookie header.
+
+        ``app_sets`` are Set-Cookie values the wrapped app itself answers with,
+        as the real app does when it re-issues the workspace cookie.
+        """
         seen: list[Scope] = []
         self.set_cookies: list[bytes] = []
         self.cache_controls: list[bytes] = []
+        answered = [(b"set-cookie", value) for value in app_sets or []]
 
         async def app(scope: Scope, receive: Receive, send: Send) -> None:
             """Record the scope the wrapped app receives."""
             del receive
             seen.append(scope)
-            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send(
+                {"type": "http.response.start", "status": 200, "headers": answered}
+            )
             await send({"type": "http.response.body", "body": b""})
 
         async def receive() -> Message:
@@ -431,6 +442,21 @@ class PinningTests(unittest.TestCase):
         self.assertEqual(self.cache_controls, [b"no-store"])
         self.cookie_for()
         self.assertEqual(self.cache_controls, [])
+
+    def test_api_answers_never_reset_the_workspace_cookie(self) -> None:
+        """Only a ``?demo=`` page sets the workspace cookie.
+
+        The app re-issues the cookie on every API answer. A request the previous
+        page sent before the presenter switched scenarios could then land after
+        the new page's Set-Cookie and put the browser back in the old workspace.
+        """
+        old = f"dr_workspace={demo.workspace_token('fresh')}; Path=/".encode()
+        self.cookie_for(app_sets=[old, b"other=1; Path=/"])
+        self.assertEqual(self.set_cookies, [b"other=1; Path=/"])
+        self.cookie_for(b"demo=loaded", app_sets=[old])
+        token = demo.workspace_token("loaded").encode()
+        self.assertEqual(len(self.set_cookies), 1)
+        self.assertTrue(self.set_cookies[0].startswith(b"dr_workspace=" + token))
 
     def test_held_demo_cookie_is_kept(self) -> None:
         """API calls without the query stay in the workspace the page opened."""

@@ -4,7 +4,13 @@
  * back-to-back blocks, busy times and deadlines, changed blocks, clock
  * changes, and the one-day agenda used on phones.
  */
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkInKey } from "./plan.js";
@@ -84,6 +90,48 @@ describe("WeeklySchedule", () => {
     expect(wednesday.getAllByText("Lab report")).toHaveLength(1);
     expect(wednesday.getByText("2:00–3:00 PM")).toBeTruthy();
     expect(wednesday.getByText("Essay outline")).toBeTruthy();
+  });
+
+  it("excludes an early check-in from the remaining week projection", async () => {
+    const checked = block(
+      "lab",
+      "2026-11-25T19:00:00Z",
+      "2026-11-25T19:30:00Z",
+    );
+    const upcoming = block(
+      "lab",
+      "2026-11-26T19:00:00Z",
+      "2026-11-26T19:30:00Z",
+    );
+    render(
+      <WeeklySchedule
+        startDate={startDate}
+        timeZone={timeZone}
+        tasks={tasks}
+        sessions={[checked, upcoming]}
+        playheadTasks={[{ ...tasks[0], minutes: 60 }]}
+        checkIns={[
+          { ...checked, start: "2026-11-25T19:00:00+00:00", outcome: "done" },
+        ]}
+        now={new Date("2026-11-25T18:50:00Z")}
+      />,
+    );
+    const slider = screen.getByRole("slider");
+    await userEvent.click(slider);
+    expect(screen.getByText(/0 assignments projected complete/)).toBeTruthy();
+    expect(
+      day("Wed, Nov 25")
+        .getByText("Lab report")
+        .closest(".projection-complete"),
+    ).toBeNull();
+    fireEvent.change(slider, { target: { value: "1" } });
+    expect(screen.getByText(/30 min of study planned/)).toBeTruthy();
+    expect(screen.getByText(/0 assignments projected complete/)).toBeTruthy();
+    expect(
+      day("Thu, Nov 26")
+        .getByText("Lab report")
+        .closest(".projection-complete"),
+    ).toBeTruthy();
   });
 
   it("shows a short title on the block and keeps the full title readable", () => {
