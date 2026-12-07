@@ -219,3 +219,87 @@ it("compares the shown draft and links both ends of a move across weeks", async 
   expect(compare.queryByRole("heading", { name: "Current plan" })).toBeNull();
   expect(compare.getByRole("heading", { name: "Preview plan" })).toBeTruthy();
 });
+
+/** Open the panel with a saved limit and return the user and fetch spy. */
+async function openWith(saved, preview, extraProps = {}) {
+  const proposed = [];
+  const fetch = vi.fn((url, options) => {
+    if (url === CONSTRAINTS)
+      return Promise.resolve(response({ ...limits, ...saved }));
+    if (url !== WHAT_IF) throw Error("Unexpected request");
+    proposed.push(JSON.parse(options.body));
+    return Promise.resolve(response(preview));
+  });
+  vi.stubGlobal("fetch", fetch);
+  const user = userEvent.setup();
+  const view = render(
+    <LiveWhatIf
+      {...props}
+      {...extraProps}
+      run={async (_section, task) => task()}
+      onSaved={vi.fn()}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Try a change" }));
+  const slider = await screen.findByRole("slider", {
+    name: "Daily study limit",
+  });
+  return { user, view, slider, proposed };
+}
+
+it("puts the unlimited step on the slider's 30-minute grid", async () => {
+  const { slider } = await openWith({ daily_max_minutes: 735 }, {});
+  const max = Number(slider.max);
+  expect(max % 30).toBe(0);
+  expect(max).toBeGreaterThan(735);
+});
+
+it("previews again after a check-in changes the saved work", async () => {
+  const { slider, proposed, view } = await openWith(
+    {},
+    { status: "fits", summary: "Fits", sessions: [] },
+  );
+  fireEvent.change(slider, { target: { value: "180" } });
+  await waitFor(() => expect(proposed).toHaveLength(1));
+  await screen.findByRole("region", { name: "Preview schedule" });
+
+  view.rerender(
+    <LiveWhatIf
+      {...props}
+      tasks={[{ ...props.tasks[0], minutes: 30 }]}
+      run={async (_section, task) => task()}
+      onSaved={vi.fn()}
+    />,
+  );
+  await waitFor(() => expect(proposed).toHaveLength(2));
+});
+
+it("groups half-hour moves into one replay step", async () => {
+  const at = (hour, half) => `2099-11-25T${hour}:${half}:00Z`;
+  const move = (from, to) => ({
+    previous: { task_id: "lab", start: from[0], end: from[1] },
+    current: { task_id: "lab", start: to[0], end: to[1] },
+  });
+  const { user } = await openWith(
+    {},
+    {
+      status: "fits",
+      summary: "Fits",
+      sessions: [],
+      changes: {
+        moved: [
+          move([at(15, "00"), at(15, "30")], [at(17, "00"), at(17, "30")]),
+          move([at(15, "30"), at(16, "00")], [at(17, "30"), at(18, "00")]),
+        ],
+      },
+    },
+  );
+  fireEvent.change(screen.getByRole("slider", { name: "Daily study limit" }), {
+    target: { value: "180" },
+  });
+  await user.click(await screen.findByRole("button", { name: "Replay moves" }));
+  // Two adjacent half-hour moves are one step, so no "1 of 2" counter.
+  const caption = document.querySelector(".move-replay__caption");
+  expect(caption.textContent).toBe("Lab report");
+  expect(caption.querySelector("span")).toBeNull();
+});

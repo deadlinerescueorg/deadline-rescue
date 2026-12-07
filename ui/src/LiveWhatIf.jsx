@@ -4,6 +4,7 @@ import { dateTimeFormat } from "./i18n/format.js";
 import { useI18n } from "./i18n/index.js";
 import PlanComparison from "./PlanComparison.jsx";
 import { durationShort, zoneName } from "./plan.js";
+import { mergeMoves } from "./planComparison.js";
 import { CONSTRAINTS, MAX_BLOCKED } from "./StudyLimits.jsx";
 import {
   isPlanningDay,
@@ -119,7 +120,10 @@ export default function LiveWhatIf({
   const savedDaily = loaded?.daily_max_minutes ?? null;
   const daily = draftDaily === undefined ? savedDaily : draftDaily;
   // The final slider step clears the limit. Zero remains a real limit.
-  const unlimited = Math.max(SLIDER_MAX, savedDaily ?? 0) + STEP;
+  // It must sit on the slider's step grid or a saved limit like 735 could
+  // never be cleared.
+  const unlimited =
+    Math.ceil(Math.max(SLIDER_MAX, savedDaily ?? 0) / STEP) * STEP + STEP;
   const blocked = loaded?.blocked ?? [];
   const roomToBlock = blocked.length < MAX_BLOCKED;
   const availableEvenings = evenings.filter(
@@ -159,7 +163,12 @@ export default function LiveWhatIf({
         limits: proposal,
       })
     : null;
-  const key = JSON.stringify([body, lang, loadVersion, attempt]);
+  // Logging work or a check-in changes the saved tasks without changing the
+  // proposal, so the saved work is part of the preview's identity.
+  const work = JSON.stringify(
+    tasks.map(({ id, revision, minutes }) => [id, revision, minutes]),
+  );
+  const key = JSON.stringify([body, lang, loadVersion, attempt, work]);
   const locked = disabled || saving || !validWindow;
   const outcome = useLivePreview(body, key, open && !locked);
   const result = body && outcome?.result;
@@ -220,6 +229,15 @@ export default function LiveWhatIf({
     daily === null
       ? t("whatIf.live.unlimited")
       : t("studyLimits.perDay", { time: durationShort(daily) });
+  // One replay step per run of back-to-back moves, as in the comparison.
+  const replayMoves = useMemo(
+    () =>
+      mergeMoves(result?.changes?.moved ?? []).map(({ before, after }) => ({
+        previous: before,
+        current: after,
+      })),
+    [result],
+  );
   const lines = (result?.explanation ?? "").split("\n").filter(Boolean);
 
   return (
@@ -363,6 +381,7 @@ export default function LiveWhatIf({
                           tasks={tasks}
                           sessions={result.sessions}
                           changes={result.changes}
+                          replayMoves={replayMoves}
                           busy={[...busy, ...proposal.blocked]}
                         />
                       </details>
