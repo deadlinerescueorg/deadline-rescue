@@ -17,7 +17,7 @@ For a live demo, `docs/demo.md` and `scripts/demo.py`. For CI behaviour, `compar
 | `compare_results.py` | Compares a fresh evaluation run with the committed results file, ignoring wall-clock fields (`compare`); used by CI. |
 | `demo.py` | Prepares fresh databases and dated inputs, then serves (`--serve`), rehearses headlessly (`--rehearse`) or resets (`--reset`) the live demo. |
 | `make-public.sh` | Makes the repository public and turns on the free protections (secret scanning, Dependabot, private reporting). Supports `--dry-run`. |
-| `optimize-screenshots.sh` | Shrinks raw PNGs from `ui/e2e/capture-screenshots.spec.js` into 128-colour files in `docs/screenshots/` using ffmpeg. |
+| `optimize-screenshots.sh` | Shrinks raw screenshot images from `ui/e2e/capture-screenshots.spec.js` into 128-colour files in `docs/screenshots/` using ffmpeg. |
 | `record_transcript.py` | Records a Markdown transcript of the chat agent running a fixed scenario against the in-process app (`record`, `ScriptedModel`, `Recorder`); output goes under `evaluation/transcripts/`. |
 | `tests/` | One `test_*.py` per Python script: `aggregate_runs`, `check_markdown_links`, `check_required_checks`, `compare_results`, `demo`, `record_transcript`. |
 
