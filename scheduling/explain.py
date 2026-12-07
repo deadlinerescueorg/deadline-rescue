@@ -810,21 +810,27 @@ def grouped_moves(moves: Sequence[MovedSession]) -> list[list[MovedSession]]:
     return groups
 
 
-def explain_changes(
+@dataclass(frozen=True)
+class ExplainedMove:
+    """A moved run and the explanation for its previous time."""
+
+    previous: Session
+    current: Session
+    reason: str
+    explanation: str
+
+
+def explain_moves(
     changes: PlanDiff,
     request: ScheduleRequest,
     titles: Mapping[str, str],
     *,
     lang: Lang = "en",
-) -> list[str]:
-    """Describe each moved, added and removed future session in one sentence.
-
-    Back-to-back 30-minute blocks of one task are reported as a single session,
-    as the UI shows them. Lines are ordered moved, added, removed, each by time.
-    """
+) -> tuple[ExplainedMove, ...]:
+    """Describe moved runs for the plan explanation and the calendar replay."""
     zone = request.timezone
     fallback = _t(lang, "study_block")
-    lines: list[str] = []
+    moves: list[ExplainedMove] = []
     for group in grouped_moves(changes.moved):
         title = titles.get(group[0].current.task_id, fallback)
         previous = session_blocks(m.previous for m in group)[0]
@@ -839,7 +845,35 @@ def explain_changes(
         )
         # A rest rule is named first: "Sunday is your day off, so this moved".
         key = "moved_rest" if reason.rest else "moved"
-        lines.append(_t(lang, key, title=title, reason=reason.text, span=span))
+        moves.append(
+            ExplainedMove(
+                previous,
+                current,
+                f"{reason.text[:1].upper()}{reason.text[1:]}.",
+                _t(lang, key, title=title, reason=reason.text, span=span),
+            )
+        )
+    return tuple(moves)
+
+
+def explain_changes(
+    changes: PlanDiff,
+    request: ScheduleRequest,
+    titles: Mapping[str, str],
+    *,
+    lang: Lang = "en",
+    moves: Sequence[ExplainedMove] | None = None,
+) -> list[str]:
+    """Describe each moved, added and removed future session in one sentence.
+
+    Back-to-back 30-minute blocks of one task are reported as a single session,
+    as the UI shows them. Lines are ordered moved, added, removed, each by time.
+    """
+    zone = request.timezone
+    fallback = _t(lang, "study_block")
+    if moves is None:
+        moves = explain_moves(changes, request, titles, lang=lang)
+    lines = [move.explanation for move in moves]
     for session in merged_sessions(changes.added):
         title = titles.get(session.task_id, fallback)
         lines.append(

@@ -85,9 +85,11 @@ from .checkins import (
 )
 from .constraints import RestSettings, StudentConstraints, apply_constraints
 from .explain import (
+    ExplainedMove,
     explain_changes,
     explain_head_starts,
     explain_infeasible,
+    explain_moves,
     explain_order,
     explain_rest,
     explain_spacing,
@@ -207,6 +209,9 @@ class SchedulePreview:
     count (see ``explain.rest_conflict``), so the UI can offer "allow this
     once" and a way to the Rest settings. Plans with rest rules also say
     what rest they kept, or what rest time an allowed-once plan used.
+
+    replay_moves pairs the old and new times of each moved run with its
+    explanation in the response language.
     """
 
     start_date: date
@@ -219,6 +224,7 @@ class SchedulePreview:
     explanation: str | None = None
     at_risk: tuple[str, ...] = ()
     rest_conflict: bool = False
+    replay_moves: tuple[ExplainedMove, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -618,7 +624,7 @@ def _at_risk(request: ScheduleRequest, result: SolveResult) -> tuple[str, ...]:
 def _explanation(
     adapted: IntakeScheduleRequest,
     result: SolveResult,
-    changes: PlanDiff | None,
+    change_lines: Sequence[str],
     titles: dict[str, str],
     lang: Lang = "en",
 ) -> str | None:
@@ -641,8 +647,7 @@ def _explanation(
         lines.extend(explain_spacing(request, sessions, titles, lang=lang))
         lines.extend(explain_order(request, sessions, titles, lang=lang))
         lines.extend(explain_waiting(waiting, titles, lang=lang))
-        if changes:
-            lines.extend(explain_changes(changes, request, titles, lang=lang))
+        lines.extend(change_lines)
         if status == SolveStatus.TRIAGE:
             lines.insert(
                 0, explain_triage(request, result.shortfalls, titles, lang=lang)
@@ -669,9 +674,14 @@ class Draft:
     def explanation(self, lang: Lang) -> str | None:
         """``preview.explanation`` as it reads in ``lang``."""
         preview = self.preview
-        return _explanation(
-            self.adapted, preview.result, preview.changes, self.names, lang
+        lines = (
+            explain_changes(
+                preview.changes, self.adapted.request, self.names, lang=lang
+            )
+            if preview.changes is not None
+            else []
         )
+        return _explanation(self.adapted, preview.result, lines, self.names, lang)
 
 
 def _draft_response(
@@ -720,6 +730,16 @@ def _draft_response(
         )
         version_id = stored.version_id
         entry = _history_entry(stored, ctx.lang)
+    moves = (
+        explain_moves(changes, adapted.request, names, lang=ctx.lang)
+        if changes is not None
+        else ()
+    )
+    lines = (
+        explain_changes(changes, adapted.request, names, lang=ctx.lang, moves=moves)
+        if changes is not None
+        else []
+    )
     preview = SchedulePreview(
         adapted.request.start_date,
         adapted.request.timezone,
@@ -728,9 +748,10 @@ def _draft_response(
         version_id,
         changes,
         entry,
-        _explanation(adapted, result, changes, names, ctx.lang),
+        _explanation(adapted, result, lines, names, ctx.lang),
         _at_risk(adapted.request, result),
         rest_conflict(adapted.request, result),
+        moves,
     )
     return Draft(preview, adapted, names)
 
@@ -1441,6 +1462,11 @@ def _what_if_response(
         ),
         lang=lang,
     )
+    lines = (
+        explain_changes(changes, adapted.request, names, lang=lang)
+        if changes is not None
+        else []
+    )
     return WhatIfPreview(
         status,
         summary,
@@ -1450,7 +1476,7 @@ def _what_if_response(
         result.sessions,
         result.shortfalls,
         changes,
-        _explanation(adapted, result, changes, names, lang),
+        _explanation(adapted, result, lines, names, lang),
         excluded,
     )
 

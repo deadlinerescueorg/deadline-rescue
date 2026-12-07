@@ -950,6 +950,29 @@ class PreviewApiTests(unittest.TestCase):
         self.assertEqual(restored["version_id"], current["version_id"])
         self.assertFalse(restored["inputs_changed"])
 
+    def test_replan_replay_pairs_the_move_with_its_explanation(self) -> None:
+        """A conflict produces the same reason in the replay and explanation."""
+        revision = self.draft("2026-11-25T11:30:00")
+        owner = self.client.cookies[COOKIE_NAME]
+        previous = PlanStore(self.plan_path).get(owner, revision)
+        assert previous is not None
+        self.import_busy_at(previous.sessions[0])
+
+        response = self.client.post(
+            f"/api/scheduling/versions/{revision}/replan", json=PREVIEW
+        )
+        response.raise_for_status()
+        current = response.json()
+        (move,) = current["changes"]["moved"]
+        (replay,) = current["replay_moves"]
+        self.assertEqual(replay["previous"], move["previous"])
+        self.assertEqual(replay["current"], move["current"])
+        self.assertEqual(
+            replay["reason"], "Its old time now overlaps busy or blocked time."
+        )
+        self.assertIn("overlaps busy or blocked time", replay["explanation"])
+        self.assertIn(replay["explanation"], current["explanation"].splitlines())
+
     def test_infeasible_replan_keeps_the_previous_approved_snapshot(self) -> None:
         """An unsuccessful search has no new draft or changes."""
         revision = self.draft()

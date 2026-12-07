@@ -16,7 +16,7 @@
  * deadline is a list item with a full text description, so the calendar
  * reads sensibly without the visual grid.
  */
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   clock,
   checkInKey,
@@ -86,6 +86,15 @@ function dayBounds(key, timeZone) {
 
 function sessionKey(session) {
   return `${session.task_id}@${Date.parse(session.start)}`;
+}
+
+function overlapsMove(block, move) {
+  const { current } = move;
+  return (
+    current.task_id === block.task_id &&
+    Date.parse(current.start) < Date.parse(block.end) &&
+    Date.parse(current.end) > Date.parse(block.start)
+  );
 }
 
 /** Minutes after local midnight, clamped to the day. */
@@ -180,6 +189,8 @@ function layout({ days, timeZone, blocks, busy, tasks, changes, awaiting }) {
  * @param {object[]} props.tasks Assignments, for titles, colours and deadlines.
  * @param {object[]} props.sessions Validated sessions (UTC timestamps).
  * @param {object} [props.changes] Difference from the previous version.
+ * @param {object[]} [props.replayMoves] Moved runs with solver explanations.
+ * @param {string} [props.replayVersion] Plan version that owns those moves.
  * @param {object[]} [props.busy] Saved busy intervals `{source, start, end}`.
  * @param {Set<string>} [props.awaiting] `checkInKey`s of finished sessions
  *   still waiting for a check-in; each gets a gentle "How did it go?" link.
@@ -195,6 +206,8 @@ export default function WeeklySchedule({
   tasks,
   sessions,
   changes,
+  replayMoves,
+  replayVersion,
   busy = [],
   awaiting,
   compact,
@@ -218,9 +231,14 @@ export default function WeeklySchedule({
   );
   const [projection, setProjection] = useState(null);
   const [selection, setSelection] = useState(null);
+  const [replaySelection, setReplaySelection] = useState(null);
+  const [replayDay, setReplayDay] = useState(null);
   const [movedDay, setMovedDay] = useState(null);
   const titleId = useId();
   const heading = useRef(null);
+  const replayId = useId();
+  const replayButton = useRef(null);
+  const replayHeading = useRef(null);
   const narrow = useMediaQuery("(max-width: 700px)");
   const agenda = compact ?? narrow;
   const shownWeek = projection
@@ -270,6 +288,45 @@ export default function WeeklySchedule({
   const empty = columns.every(
     (day) => !day.items.some((i) => i.kind === "study"),
   );
+  const moves = replayMoves?.length ? replayMoves : (changes?.moved ?? []);
+  const activeIndex =
+    replaySelection?.version === replayVersion
+      ? replaySelection?.index
+      : undefined;
+  const activeMove = moves[activeIndex];
+
+  function openMove(index, focusHeading = false) {
+    const day = localDay(moves[index].current.start, timeZone);
+    const secondWeek = weekDays(startDate, 1);
+    if (day >= startDate && day <= secondWeek.at(-1).key) {
+      setProjection(null);
+      setMovedDay(null);
+      setWeek(day < secondWeek[0].key ? 0 : 1);
+      setReplayDay({ day, run: (replaySelection?.run ?? 0) + 1 });
+    }
+    setReplaySelection((current) => ({
+      version: replayVersion,
+      index,
+      run: (current?.run ?? 0) + 1,
+    }));
+    if (focusHeading)
+      requestAnimationFrame(() => replayHeading.current?.focus());
+  }
+
+  function closeReplay() {
+    setReplaySelection(null);
+    replayButton.current?.focus();
+  }
+
+  const replay = moves.length
+    ? {
+        moves,
+        activeIndex,
+        run: replaySelection?.run,
+        openMove,
+        panelId: replayId,
+      }
+    : null;
 
   function canMove(block) {
     return Boolean(
@@ -288,6 +345,7 @@ export default function WeeklySchedule({
   function showWeek(index) {
     setProjection(null);
     setMovedDay(null);
+    setReplayDay(null);
     setWeek(index);
   }
 
@@ -331,9 +389,44 @@ export default function WeeklySchedule({
           </button>
         </div>
       </div>
-      <p className="weekly-schedule__zone">
-        {t("weeklySchedule.zone", { zone: zoneName(timeZone) })}
-      </p>
+      <div className="weekly-schedule__toolbar">
+        <p className="weekly-schedule__zone">
+          {t("weeklySchedule.zone", { zone: zoneName(timeZone) })}
+        </p>
+        {moves.length > 0 && (
+          <button
+            type="button"
+            className="secondary"
+            ref={replayButton}
+            aria-expanded={Boolean(activeMove)}
+            aria-controls={replayId}
+            onClick={() => (activeMove ? closeReplay() : openMove(0, true))}
+          >
+            {t("weeklySchedule.replay.open")}
+          </button>
+        )}
+      </div>
+      {moves.length > 0 && (
+        <div id={replayId}>
+          {activeMove && (
+            <MoveReplay
+              move={activeMove}
+              index={activeIndex}
+              count={moves.length}
+              run={replaySelection.run}
+              title={
+                byTask.get(activeMove.current.task_id)?.title ??
+                t("weeklySchedule.studySession")
+              }
+              color={colors.get(activeMove.current.task_id) ?? 0}
+              timeZone={timeZone}
+              headingRef={replayHeading}
+              onSelect={openMove}
+              onClose={closeReplay}
+            />
+          )}
+        </div>
+      )}
       {requestMove &&
         !agenda &&
         columns.some((day) =>
@@ -360,14 +453,17 @@ export default function WeeklySchedule({
       )}
       {agenda ? (
         <Agenda
-          key={`${shownWeek}:${projection?.day ?? movedDay?.version ?? ""}`}
-          initialDay={projection?.day ?? movedDay?.day ?? initialDay}
+          key={`${shownWeek}:${projection?.day ?? movedDay?.version ?? ""}:${replayDay?.run ?? ""}`}
+          initialDay={
+            projection?.day ?? movedDay?.day ?? replayDay?.day ?? initialDay
+          }
           columns={columns}
           timeZone={timeZone}
           byTask={byTask}
           colors={colors}
           canMove={canMove}
           onMove={beginMove}
+          replay={replay}
         />
       ) : (
         <TimeGrid
@@ -380,6 +476,7 @@ export default function WeeklySchedule({
           colors={colors}
           canMove={canMove}
           onMove={beginMove}
+          replay={replay}
         />
       )}
       {empty && <p role="status">{t("weeklySchedule.empty")}</p>}
@@ -403,9 +500,163 @@ export default function WeeklySchedule({
   );
 }
 
+function MoveReplay({
+  move,
+  index,
+  count,
+  run,
+  title,
+  color,
+  timeZone,
+  headingRef,
+  onSelect,
+  onClose,
+}) {
+  const { t } = useI18n();
+  const before = useRef(null);
+  const after = useRef(null);
+  const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const reason = move.reason ?? move.explanation;
+
+  useEffect(() => {
+    const card = after.current;
+    if (reduceMotion || !card?.animate) return;
+    const from = before.current.getBoundingClientRect();
+    const to = card.getBoundingClientRect();
+    const slide = card.animate(
+      [
+        {
+          transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)`,
+          opacity: 0.75,
+        },
+        { transform: "translate(0, 0)", opacity: 1 },
+      ],
+      { duration: 600, easing: "cubic-bezier(0.2, 0.7, 0.25, 1)" },
+    );
+    return () => slide.cancel();
+  }, [run, reduceMotion]);
+
+  return (
+    <section
+      className="move-replay"
+      aria-label={t("weeklySchedule.replay.title")}
+    >
+      <div className="move-replay__head">
+        <h4 ref={headingRef} tabIndex={-1}>
+          {t("weeklySchedule.replay.title")}
+        </h4>
+        <button
+          className="secondary move-replay__close"
+          type="button"
+          onClick={onClose}
+        >
+          {t("weeklySchedule.replay.close")}
+        </button>
+      </div>
+      <div aria-live="polite">
+        <p className="move-replay__caption">
+          <strong>{title}</strong>
+          {count > 1 && (
+            <span>
+              {t("weeklySchedule.replay.count", {
+                current: index + 1,
+                total: count,
+              })}
+            </span>
+          )}
+        </p>
+        <div className="move-replay__slots">
+          <ReplaySlot
+            label={t("weeklySchedule.replay.before")}
+            session={move.previous}
+            timeZone={timeZone}
+            slotRef={before}
+            color={color}
+          />
+          <ReplaySlot
+            label={t("weeklySchedule.replay.after")}
+            session={move.current}
+            timeZone={timeZone}
+            slotRef={after}
+            color={color}
+          />
+        </div>
+        {reason && <p className="move-replay__reason">{reason}</p>}
+      </div>
+      {(!reduceMotion || count > 1) && (
+        <div className="actions">
+          {count > 1 && (
+            <button
+              className="secondary"
+              type="button"
+              disabled={index === 0}
+              onClick={() => onSelect(index - 1)}
+            >
+              {t("weeklySchedule.replay.previous")}
+            </button>
+          )}
+          {!reduceMotion && (
+            <button
+              className="secondary"
+              type="button"
+              onClick={() => onSelect(index)}
+            >
+              {t("weeklySchedule.replay.again")}
+            </button>
+          )}
+          {count > 1 && (
+            <button
+              className="secondary"
+              type="button"
+              disabled={index === count - 1}
+              onClick={() => onSelect(index + 1)}
+            >
+              {t("weeklySchedule.replay.next")}
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ReplaySlot({ label, session, timeZone, slotRef, color }) {
+  const date = localDay(session.start, timeZone);
+  return (
+    <div className="move-replay__slot">
+      <span>{label}</span>
+      <div ref={slotRef} className="move-replay__card" data-color={color}>
+        <time dateTime={date}>
+          {dayHeading().format(new Date(`${date}T00:00:00Z`))}
+        </time>
+        <strong>{clockRange(session.start, session.end, timeZone)}</strong>
+      </div>
+    </div>
+  );
+}
+
 /** Label for an hour row: "9 AM" in English, "9:00" in Spanish. */
 function hourLabel(hour) {
   return timeOfDay(`${hour}:00`);
+}
+
+/** Match the old and new time to the calendar's current day and hour scale. */
+function gridTravel(move, columns, timeZone, firstHour, lastHour) {
+  if (!move) return null;
+  const placement = (session) => {
+    const day = localDay(session.start, timeZone);
+    const column = columns.findIndex(({ key }) => key === day);
+    if (column < 0) return null;
+    const bounds = dayBounds(day, timeZone);
+    const from = minuteOfDay(Date.parse(session.start), bounds);
+    const to = minuteOfDay(Date.parse(session.end), bounds);
+    return from >= firstHour * 60 && to <= lastHour * 60
+      ? { column, from, to }
+      : null;
+  };
+  const from = placement(move.previous);
+  const to = placement(move.current);
+  return from && to ? { from, to } : null;
 }
 
 /** Seven day columns on a shared hour scale. */
@@ -417,6 +668,7 @@ function TimeGrid({
   timeZone,
   byTask,
   colors,
+  replay,
   canMove,
   onMove,
 }) {
@@ -427,6 +679,9 @@ function TimeGrid({
     top: `${((from - firstHour * 60) / span) * 100}%`,
     height: `${(Math.max(to - from, 0) / span) * 100}%`,
   });
+  const move = replay?.moves[replay.activeIndex];
+  const travel = gridTravel(move, columns, timeZone, firstHour, lastHour);
+
   const dragged = useRef(null);
   const [hover, setHover] = useState(null);
 
@@ -506,7 +761,7 @@ function TimeGrid({
           ))}
         </ol>
         <ol className="time-grid__days">
-          {columns.map((day) => (
+          {columns.map((day, index) => (
             <li
               key={day.key}
               className="time-grid__day"
@@ -550,8 +805,28 @@ function TimeGrid({
                     onMove={onMove}
                     onDragStart={(event) => dragStart(event, item)}
                     onDragEnd={dragEnd}
+                    replay={replay}
                   />
                 ))}
+                {travel?.to.column === index && (
+                  <li
+                    key={`replay-${replay.run}`}
+                    className="grid-block grid-replay-flight"
+                    aria-hidden="true"
+                    data-color={colors.get(move.current.task_id) ?? 0}
+                    style={{
+                      ...position(travel.to.from, travel.to.to),
+                      "--replay-columns": travel.from.column - travel.to.column,
+                      "--replay-hours":
+                        (travel.from.from - travel.to.from) / 60,
+                    }}
+                  >
+                    {shortTitle(
+                      byTask.get(move.current.task_id)?.title ??
+                        t("weeklySchedule.studySession"),
+                    )}
+                  </li>
+                )}
                 {hover?.day === day.key && (
                   <li
                     aria-hidden="true"
@@ -577,6 +852,7 @@ function GridItem({
   timeZone,
   byTask,
   colors,
+  replay,
   canMove,
   onMove,
   onDragStart,
@@ -631,6 +907,7 @@ function GridItem({
       onMove={canMove(item.block) ? onMove : undefined}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
+      replay={replay}
     />
   );
 }
@@ -641,6 +918,7 @@ function StudyBlock({
   timeZone,
   task,
   color,
+  replay,
   asRow = false,
   onMove,
   onDragStart,
@@ -675,6 +953,12 @@ function StudyBlock({
   if (minutes <= 30 && !asRow) className += " short";
   if (moved.length) className += " moved";
   else if (isNew) className += " added";
+  const activeMove = replay?.moves[replay.activeIndex];
+  const selected = Boolean(activeMove && overlapsMove(block, activeMove));
+  const moveIndex = moved.length
+    ? (replay?.moves.findIndex((move) => overlapsMove(block, move)) ?? -1)
+    : -1;
+  if (selected) className += " replay-selected";
   return (
     // Keyboard and touch users get the Move session button inside the block.
     // eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions
@@ -747,6 +1031,18 @@ function StudyBlock({
           <span className="visually-hidden">{movedText}</span>
         </>
       )}
+      {moveIndex >= 0 && (
+        <button
+          className="block-replay"
+          type="button"
+          aria-label={t("weeklySchedule.replay.inspect", { title })}
+          aria-expanded={selected}
+          aria-controls={replay.panelId}
+          onClick={() =>
+            replay.openMove(selected ? replay.activeIndex : moveIndex, true)
+          }
+        />
+      )}
     </li>
   );
 }
@@ -760,6 +1056,7 @@ function Agenda({
   initialDay,
   canMove,
   onMove,
+  replay,
 }) {
   const { t, tRich } = useI18n();
   const firstBusy = columns.findIndex((d) =>
@@ -772,7 +1069,7 @@ function Agenda({
   const touch = useRef(null);
   const day = columns[index];
   const move = (step) =>
-    setIndex((i) => Math.min(columns.length - 1, Math.max(0, i + step)));
+    setIndex(Math.min(columns.length - 1, Math.max(0, index + step)));
   return (
     <div
       className="agenda"
@@ -823,6 +1120,7 @@ function Agenda({
                 task={byTask.get(item.block.task_id)}
                 color={colors.get(item.block.task_id) ?? 0}
                 onMove={canMove(item.block) ? onMove : undefined}
+                replay={replay}
                 asRow
               />
             ) : item.kind === "busy" ? (

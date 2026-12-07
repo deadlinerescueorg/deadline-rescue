@@ -956,6 +956,8 @@ export default function ScheduleDraft({
               busy={busy}
               sessions={sessions ?? []}
               changes={draft?.changes}
+              replayMoves={draft?.replay_moves}
+              replayVersion={version}
               awaiting={awaiting}
               now={now}
               requestMove={versionPath && !stale ? requestMove : undefined}
