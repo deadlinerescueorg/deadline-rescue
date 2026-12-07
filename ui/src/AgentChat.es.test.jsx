@@ -150,6 +150,43 @@ describe("AgentChat in Spanish", () => {
     expect(screen.queryByText("Send")).toBeNull();
   });
 
+  it("shows rest and exam proposals and their log names in Spanish", async () => {
+    const summary =
+      "Convierte el domingo en un día libre. Tu plan moverá las 2 sesiones del domingo.";
+    const entry = (name, kind) => ({
+      turn: "t",
+      kind,
+      name,
+      status: "ok",
+      summary: "Listo.",
+      created: "x",
+    });
+    serve({
+      messages: [],
+      actions: [
+        entry("propose_rest_update", "tool"),
+        entry("propose_task_kind", "tool"),
+        entry("set_rest", "proposal"),
+        entry("set_task_kind", "proposal"),
+      ],
+      proposals: [{ ...PROPOSAL, kind: "set_rest", summary }],
+    });
+    renderChat();
+    const cards = await screen.findByRole("list", {
+      name: "Cambios propuestos",
+    });
+    expect(within(cards).getByText(summary)).toBeTruthy();
+    const log = screen.getByText("Registro de acciones (4)").closest("details");
+    for (const label of [
+      "Propuso un cambio de descanso",
+      "Propuso marcar un examen",
+      "Cambio de descanso",
+      "Marca de examen",
+    ]) {
+      expect(log.textContent).toContain(label);
+    }
+  });
+
   it("offers Spanish starters that fill the message box", async () => {
     serve({ messages: [], actions: [], proposals: [] });
     renderChat();

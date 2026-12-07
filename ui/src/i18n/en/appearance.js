@@ -1,6 +1,7 @@
 /** English text for Settings → Appearance (mode and colour palette). */
 export default {
   "appearance.title": "Appearance",
+  "appearance.hint": "How the page looks. Changes apply right away.",
   "appearance.mode": "Mode",
   "appearance.colour": "Colour",
   "appearance.mode.system": "Match system",

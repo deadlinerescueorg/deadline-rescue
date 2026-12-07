@@ -8,6 +8,8 @@ import { expect, test } from "@playwright/test";
 import { freezeBrowserClock } from "./clock.js";
 import { seedFile } from "./inputs.js";
 
+test.use({ hasTouch: true });
+
 test.beforeEach(async ({ page }) => {
   await freezeBrowserClock(page);
 });
@@ -78,6 +80,27 @@ test("scenario 1: from an empty workspace to an approved plan", async ({
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download calendar (.ics)" }).click();
   expect((await download).suggestedFilename()).toBe("deadline-rescue.ics");
+
+  // The chart shows real sessions when its day controls are used on a phone.
+  const desktop = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const chart = page.getByRole("group", { name: "Explore study days" });
+  const monday = chart.getByRole("button", { name: "Monday, December 7" });
+  await monday.press("Enter");
+  await expect(monday).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    page.getByRole("region", { name: "Monday, December 7" }),
+  ).toContainText("Problem Set 3");
+  const tuesday = chart.getByRole("button", { name: "Tuesday, December 8" });
+  await tuesday.tap();
+  await expect(monday).toHaveAttribute("aria-expanded", "false");
+  await expect(
+    page.getByRole("region", { name: "Tuesday, December 8" }),
+  ).toBeVisible();
+  await tuesday.press("Escape");
+  await expect(tuesday).toHaveAttribute("aria-expanded", "false");
+  await page.setViewportSize(desktop);
 
   // Optional: split one assignment into ordered steps. Total time stays the
   // same; the approved plan is set aside until the student replans.

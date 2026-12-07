@@ -88,6 +88,37 @@ class SolverTests(unittest.TestCase):
         self.assertEqual(validate_schedule(self.request, result.sessions), ())
         self.assertEqual(solve_schedule(self.request), result)
 
+    def test_future_pin_overrules_the_earliest_slot_in_draft_and_triage(self) -> None:
+        """Both solver paths treat an exact pin as a required assignment."""
+        request = replace(self.request, tasks=(Task("lab", instant(16), 30),))
+        pin = Session("lab", instant(15, 30), instant(16))
+        self.assertNotIn(pin, solve_schedule(request).sessions)
+        for triage in (False, True):
+            with self.subTest(triage=triage):
+                pinned = request.with_pins((pin,))
+                solved = solve_schedule(pinned, triage=triage)
+                self.assertEqual(solved.sessions, (pin,))
+                self.assertEqual(validate_schedule(pinned, solved.sessions), ())
+
+    def test_missing_pin_in_hint_gets_the_full_feasibility_budget(self) -> None:
+        """A full task count alone cannot make a pinned hint feasible."""
+        request = replace(self.request, tasks=(Task("lab", instant(16), 30),))
+        pinned = request.with_pins((Session("lab", instant(15, 30), instant(16)),))
+        with patch.object(solver, "_search", wraps=solver._search) as search:
+            result = solve_schedule(pinned, deterministic_time_limit=5)
+        self.assertEqual(result.sessions, pinned.pinned_sessions)
+        self.assertEqual(search.call_args_list[0].args[-1].work, 5)
+
+    def test_pin_blocks_prerequisite_even_when_the_pinned_time_is_clear(self) -> None:
+        """Distinguish a pin blocking a complete plan from insufficient capacity."""
+        request, previous = conflicting_replan()
+        self.assertTrue(solve_schedule(request).sessions)
+        pinned = request.with_pins(previous[:1])
+        result = solve_schedule(pinned)
+        self.assertEqual(result.status, SolveStatus.INFEASIBLE)
+        self.assertEqual(result.solver_status, "PIN_CONFLICT")
+        self.assertEqual(result.violations, (Violation(ViolationCode.PIN_PLAN, "lab"),))
+
     def test_infeasible_when_tasks_compete_for_the_same_blocks(self) -> None:
         """Reject a workload that fits each task individually and exceeds capacity."""
         request = replace(

@@ -26,7 +26,13 @@ from fastapi.testclient import TestClient
 
 from agent.byok import KEY_HEADER, MODEL_HEADER, PROVIDER_HEADER
 from agent.guardrails import FENCE_CLOSE, FENCE_OPEN
-from agent.llm import Message, ModelError, ModelErrorKind, ModelReply
+from agent.llm import (
+    Message,
+    ModelError,
+    ModelErrorKind,
+    ModelReply,
+    prime_reasoning_catalog,
+)
 from agent.providers import OPENROUTER_URL
 from evaluation.intake.make_pdfs import render
 from intake.api import app, model_transport
@@ -611,6 +617,10 @@ class EndpointTests(unittest.TestCase):
 
     def setUp(self) -> None:
         """Isolate the database and route provider calls to a mock."""
+        # Start with an empty model catalog so no test fetches one; the
+        # unittest runner has no conftest to do this.
+        prime_reasoning_catalog({})
+        self.addCleanup(prime_reasoning_catalog, None)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         environment = patch.dict(
@@ -646,6 +656,7 @@ class EndpointTests(unittest.TestCase):
 
     def test_openrouter_reasoning_is_capped(self) -> None:
         """Reasoning models get a reasoning budget so the answer has room."""
+        prime_reasoning_catalog({"vendor/model:free": True})
         self.parse()
         payload = json.loads(self.requests[0].content)
         self.assertEqual(payload["reasoning"], {"max_tokens": REASONING_TOKENS})

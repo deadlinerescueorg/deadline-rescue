@@ -50,6 +50,13 @@ test("scenario 2: replan after a missed session", async ({ page }) => {
   );
   expect((await latest.json()).plan.checkins).toHaveLength(recorded + 1);
 
+  await prompt.getByRole("button", { name: "Recover missed session" }).click();
+  const recovery = page.getByRole("region", { name: "Recover missed session" });
+  const times = recovery.getByRole("group", { name: "Available start times" });
+  await times.getByRole("button").first().click();
+  await expect(recovery.getByRole("status")).toContainText("New time");
+  await recovery.getByRole("button", { name: "Close slot picker" }).click();
+
   // 3. Replan the rest of the week from the offer.
   await page.getByRole("button", { name: "Fit the rest into my week" }).click();
 

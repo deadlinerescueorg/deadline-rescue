@@ -4,7 +4,13 @@
  * back-to-back blocks, busy times and deadlines, changed blocks, clock
  * changes, and the one-day agenda used on phones.
  */
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkInKey } from "./plan.js";
@@ -84,6 +90,48 @@ describe("WeeklySchedule", () => {
     expect(wednesday.getAllByText("Lab report")).toHaveLength(1);
     expect(wednesday.getByText("2:00–3:00 PM")).toBeTruthy();
     expect(wednesday.getByText("Essay outline")).toBeTruthy();
+  });
+
+  it("excludes an early check-in from the remaining week projection", async () => {
+    const checked = block(
+      "lab",
+      "2026-11-25T19:00:00Z",
+      "2026-11-25T19:30:00Z",
+    );
+    const upcoming = block(
+      "lab",
+      "2026-11-26T19:00:00Z",
+      "2026-11-26T19:30:00Z",
+    );
+    render(
+      <WeeklySchedule
+        startDate={startDate}
+        timeZone={timeZone}
+        tasks={tasks}
+        sessions={[checked, upcoming]}
+        playheadTasks={[{ ...tasks[0], minutes: 60 }]}
+        checkIns={[
+          { ...checked, start: "2026-11-25T19:00:00+00:00", outcome: "done" },
+        ]}
+        now={new Date("2026-11-25T18:50:00Z")}
+      />,
+    );
+    const slider = screen.getByRole("slider");
+    await userEvent.click(slider);
+    expect(screen.getByText(/0 assignments projected complete/)).toBeTruthy();
+    expect(
+      day("Wed, Nov 25")
+        .getByText("Lab report")
+        .closest(".projection-complete"),
+    ).toBeNull();
+    fireEvent.change(slider, { target: { value: "1" } });
+    expect(screen.getByText(/30 min of study planned/)).toBeTruthy();
+    expect(screen.getByText(/0 assignments projected complete/)).toBeTruthy();
+    expect(
+      day("Thu, Nov 26")
+        .getByText("Lab report")
+        .closest(".projection-complete"),
+    ).toBeTruthy();
   });
 
   it("shows a short title on the block and keeps the full title readable", () => {
@@ -208,6 +256,57 @@ describe("WeeklySchedule", () => {
       "Removed: Lab report, Fri, Nov 27, 10:00 AM",
       "Added: Essay outline, Thu, Nov 26, 10:00 AM",
     ]);
+  });
+
+  it("replays moved blocks across weeks and opens the explanation from the agenda", async () => {
+    const previous = block(
+      "lab",
+      "2026-11-25T15:00:00Z",
+      "2026-11-25T15:30:00Z",
+    );
+    const current = block(
+      "lab",
+      "2026-11-26T17:00:00Z",
+      "2026-11-26T17:30:00Z",
+    );
+    const next = block("essay", "2026-12-02T16:00:00Z", "2026-12-02T16:30:00Z");
+    const other = {
+      previous: block("essay", "2026-11-27T15:00:00Z", "2026-11-27T15:30:00Z"),
+      current: next,
+    };
+    const first = { previous, current };
+    render(
+      <WeeklySchedule
+        startDate={startDate}
+        timeZone={timeZone}
+        tasks={tasks}
+        sessions={[current, next]}
+        changes={{ moved: [first, other] }}
+        replayMoves={[
+          { ...first, reason: "The old time now overlaps busy time." },
+          { ...other, reason: "Other changes needed that time." },
+        ]}
+        compact
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Replay moves" }));
+    const replay = within(screen.getByRole("region", { name: "Move replay" }));
+    expect(
+      replay.getByText("The old time now overlaps busy time."),
+    ).toBeTruthy();
+    expect(replay.getByText("10:00–10:30 AM")).toBeTruthy();
+    expect(replay.getByText("12:00–12:30 PM")).toBeTruthy();
+    await userEvent.click(replay.getByRole("button", { name: "Next move" }));
+    expect(replay.getByText("Other changes needed that time.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Wed, Dec 2" })).toBeTruthy();
+
+    await userEvent.click(replay.getByRole("button", { name: "Close replay" }));
+    expect(screen.queryByRole("region", { name: "Move replay" })).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Inspect move for Essay outline" }),
+    );
+    expect(screen.getByText("Other changes needed that time.")).toBeTruthy();
   });
 
   it("tolerates missing sessions and tasks", () => {

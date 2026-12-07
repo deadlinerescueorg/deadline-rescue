@@ -1481,33 +1481,39 @@ def update_task(task_id: UUID, body: TaskUpdate, owner: Owner) -> TaskLinks:
             (``StaleTask``) for an old ``revision``, and 422 when a
             prerequisite is not in this workspace or the links would loop.
     """
-    task = str(task_id)
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute(
-            "SELECT revision,priority,COALESCE(kind,'assignment') FROM intake_tasks"
-            " WHERE owner=? AND id=?",
-            (owner, task),
-        ).fetchone()
-        if row is None:
-            raise LocalizedHTTPException(404, INTAKE_ERRORS, "task_not_found")
-        if body.revision is not None and body.revision != row[0]:
-            raise StaleTask
-        graph = stages.load_graph(db, owner)
-        if body.prerequisites is not None:
-            after = {k: set(v) for k, v in graph.items()}
-            after[task] = {str(p) for p in body.prerequisites}
-            # Only this task's links change; the write below bumps it once.
-            relink(db, owner, graph, after)
-            graph = after
-        priority: Priority = body.priority or row[1]
-        kind: Kind = body.kind or row[2]
-        (revision,) = next_revisions(db, owner, 1)
-        db.execute(
-            "UPDATE intake_tasks SET priority=?,kind=?,revision=?"
-            " WHERE owner=? AND id=?",
-            (priority, kind, revision, owner, task),
-        )
+        return write_task_links(db, task_id, body, owner)
+
+
+def write_task_links(
+    db: sqlite3.Connection, task_id: UUID, body: TaskUpdate, owner: str
+) -> TaskLinks:
+    """Write task details and graph links inside the caller's transaction."""
+    task = str(task_id)
+    row = db.execute(
+        "SELECT revision,priority,COALESCE(kind,'assignment') FROM intake_tasks"
+        " WHERE owner=? AND id=?",
+        (owner, task),
+    ).fetchone()
+    if row is None:
+        raise LocalizedHTTPException(404, INTAKE_ERRORS, "task_not_found")
+    if body.revision is not None and body.revision != row[0]:
+        raise StaleTask
+    graph = stages.load_graph(db, owner)
+    if body.prerequisites is not None:
+        after = {k: set(v) for k, v in graph.items()}
+        after[task] = {str(p) for p in body.prerequisites}
+        # Only this task's links change; the write below bumps it once.
+        relink(db, owner, graph, after)
+        graph = after
+    priority: Priority = body.priority or row[1]
+    kind: Kind = body.kind or row[2]
+    (revision,) = next_revisions(db, owner, 1)
+    db.execute(
+        "UPDATE intake_tasks SET priority=?,kind=?,revision=? WHERE owner=? AND id=?",
+        (priority, kind, revision, owner, task),
+    )
     return {
         "priority": priority,
         "kind": kind,
