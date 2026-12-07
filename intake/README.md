@@ -2,6 +2,44 @@
 
 Students can paste instructions or upload a selectable-text PDF, compare draft assignments with the source, correct them, supply effort estimates, and explicitly confirm the batch. Calendar imports populate fixed commitments for a selected 14-day window.
 
+This package is the front door for a student's data. It turns pasted text, PDFs and `.ics` files into editable drafts, stores confirmed tasks and busy time per workspace in SQLite, and exposes both through `/api/intake`. `scheduling` reads its tasks and busy intervals (`planning_inputs`), `agent` mounts it and calls its pure functions (`extract`, `busy_intervals`), `ui/` is its client, `examples/` holds sample inputs, and `evaluation/intake/` scores the extractor.
+
+## Where to start
+
+Read `api.py` for the routes and storage, then `documents.py` (the extraction pipeline), which calls `when.py`, `layout.py`, `weights.py` and `suggest.py`. `assisted.py` is the optional model-backed reader.
+
+## Files
+
+| File | What it does |
+| --- | --- |
+| `__init__.py` | Package marker with a one-line description. |
+| `api.py` | FastAPI app and router (prefix `/api/intake`) plus SQLite storage: `migrate`, `database`, `workspace` cookie dependency, `BodyLimitRoute`, `TaskUpdate`, `StageDraft`. Routes: `POST /parse/text`, `POST /parse/pdf`, `GET /search`, `POST /tasks/{task_id}/work`, `POST /tasks/{task_id}/finish`, `GET /workspace`, `POST /confirm`, `POST /calendar`, `PATCH /tasks/{task_id}`, `POST` and `PUT /tasks/{task_id}/stages`, `POST /tasks/clear-finished`, `DELETE /tasks/{task_id}`, `GET /documents`, `DELETE /documents/{document_id}`, `DELETE /calendars/{source}`, `DELETE /workspace`. Also serves the built UI when it exists. |
+| `assisted.py` | Grounded, model-assisted extraction on the student's own key: `Reader`, `Fallback`, `Reading`, `reader_for`, `prompt`, `parse_reply`, `parse_weights`. Items the model cannot quote from the document are dropped. |
+| `calendars.py` | `busy_intervals(data, start, tz_name)` expands VEVENTs (recurrence, exclusions, all-day, zones) in a 14-day window into merged half-open UTC intervals; `CalendarError`, `BusyInterval`, `expand`. |
+| `documents.py` | Offline, evidence-preserving extraction: `extract(pages, source)`, `Candidate`, `effort`, `title_of`, `table_candidates`. Every draft keeps its source excerpt. |
+| `kinds.py` | `suggest_kind` and `annotate_kinds` flag drafts that look like exams or quizzes (advice only). |
+| `language.py` | Counts word evidence to decide if a document is Spanish: `is_spanish`, `reads_day_first`. |
+| `layout.py` | Reads Markdown and delimited-table structure in pasted syllabi (`plain`, `header`, `cells`, `Table`); never decides what a deadline is. |
+| `lexical.py` | Keyword retrieval over a temporary SQLite FTS5 table (`ranked_rowids`, `terms`) plus course-code helpers (`course_code`, `same_course`). Also used by `agent.memory`. |
+| `library.py` | Saved document text kept in searchable chunks: `stage`, `keep`, `listing`, `remove`, `pieces`, `purge_expired`, `store_weights`. |
+| `pdf.py` | `pdf_pages(data)` and `read_pdf` extract selectable text under size, page and time limits; `DocumentError`. |
+| `sandbox.py` | Runs PDF and calendar parsing in a killable `forkserver` child with time and memory limits: `bounded`, `Budget`, `ParserError`. |
+| `stages.py` | Prerequisite links between tasks and staged subtasks: `load_graph`, `check_graph`, `save_graph`, `chain`, `stage_positions`, `LinkError`. |
+| `suggest.py` | Proposes a year for dates written without one (`suggest`, `add_suggestions`, `guess_year`). It sets `suggested_due` and never overwrites `due`. |
+| `texts_errors.py` | English and Spanish text for the API's HTTP error details. |
+| `texts_notes.py` | English and Spanish review notes shown beside each draft; `localize_note`. |
+| `weights.py` | Reads grading weights ("Problem sets 30%") and uses them to suggest a priority: `extract_weights`, `read_weights`, `percent_for`, `Weight`. |
+| `when.py` | Dates, clock times and time zones from due-date text: `deadline`, `clock`, `source_zone`, `convert`. |
+| `requirements.txt` | Runtime dependencies for intake (FastAPI, uvicorn, python-multipart and the parsers). |
+| `.gitattributes` | Marks `*.pdf` as binary. |
+| `tests/test_api.py`, `test_intake.py`, `test_storage.py`, `test_validation.py`, `test_memory.py` | HTTP routes, confirmation, storage, migration and input validation. |
+| `tests/test_extraction.py`, `test_parser_fixes.py`, `test_precision.py`, `test_real_layouts.py`, `test_course_codes.py`, `test_zones_effort.py`, `test_intake_evaluation.py` | Extraction rules, time zones and effort, real syllabus layouts, and the evaluation bundles. |
+| `tests/test_assisted.py`, `test_weights.py`, `test_weights_grounded.py`, `test_weights_storage.py`, `test_kinds.py`, `test_suggest.py`, `test_stages.py`, `test_library.py`, `test_search.py` | Model-assisted reading, grading weights, kinds, year suggestions, stages, saved documents and search. |
+| `tests/test_language.py`, `test_spanish_dates.py`, `test_spanish_syllabi.py`, `test_notes_spanish.py`, `test_errors_spanish.py` | Spanish detection, dates, syllabi, notes and error text. |
+| `tests/test_calendars.py`, `test_pdf.py`, `test_sandbox.py` | Calendar expansion, PDF reading and the child-process limits (these keep real child processes). |
+| `tests/inline_sandbox.py` | Helper that runs sandboxed parsing in-process (`use_inline_sandbox`) so API tests skip the child start-up cost. |
+| `tests/legacy_plans.py` | Helper that writes rows into the legacy `intake_plans` table, which old releases wrote and plan history still reads. |
+
 ## Run locally
 
 From the repository root, use Python 3.11+ and Node 24+ (`ui/package.json` `engines`; `ui/.nvmrc` pins it).
@@ -43,6 +81,7 @@ Person 2 can read `planning_inputs(owner)` with the trusted identifier supplied 
 | DELETE /documents/{document_id} | 64-hex document id | 204 after deleting that document's text (assignments stay); 404 if it is not saved in this workspace |
 | POST /calendar | Multipart file, start (YYYY-MM-DD), timezone | `{count, source, replaced}`. Replaces the same filename's busy intervals after successful parsing; `replaced` is true when a calendar with that filename already existed |
 | POST /tasks/{task_id}/work | JSON with entry_id (retry UUID) and minutes | Log partial or completed work |
+| POST /tasks/clear-finished | Workspace cookie | `{removed}`: deletes finished tasks (logged minutes reach the estimate), keeping their logged minutes; unfinished tasks and assignments with an unfinished stage stay |
 | POST /tasks/{task_id}/finish | JSON with optional `revision` | `{estimated_minutes, completed_minutes}`. "Done early": lowers the estimate to the minutes logged, so the task is finished. 422 with no logged work, 409 for an old `revision`; a task already finished answers unchanged |
 | GET /workspace | Workspace cookie | Tasks with remaining effort (and `prerequisites`, `parent`, `stage`), busy intervals, calendar windows and plan versions |
 | PATCH /tasks/{task_id} | JSON with `priority` and/or `prerequisites` (task ids; `[]` clears), optional `revision` | `{priority, prerequisites}`; 404 unknown task, 409 stale revision, 422 for a prerequisite outside the workspace or a cycle |
