@@ -40,11 +40,13 @@ export function studyWeek(sessions, colors, startDay, timeZone) {
       const end = Date.parse(session.end);
       const color = colors.get(session.task_id) ?? 0;
       for (const [day, { totals, blocks }] of days.entries()) {
+        // A clock-change day repeats or skips an hour: HeroVisual names the zone.
+        const shift = boundaries[day + 1] - boundaries[day] !== DAY_MS;
         const from = Math.max(start, boundaries[day]);
         const to = Math.min(end, boundaries[day + 1]);
         if (to > from) {
           totals.set(color, (totals.get(color) ?? 0) + (to - from) / 60_000);
-          blocks.push({ taskId: session.task_id, from, to, color });
+          blocks.push({ taskId: session.task_id, from, to, color, shift });
         }
       }
     }

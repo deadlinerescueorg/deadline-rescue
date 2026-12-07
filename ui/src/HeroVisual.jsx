@@ -180,7 +180,7 @@ export default function HeroVisual({ sessions, tasks, startDay, timeZone }) {
             <h2>{longDay.format(selected.date)}</h2>
             {selected.blocks.length ? (
               <ul>
-                {selected.blocks.map(({ taskId, from, to, color }) => (
+                {selected.blocks.map(({ taskId, from, to, color, shift }) => (
                   <li key={`${taskId}-${from}`} data-color={color}>
                     <span>
                       {cleanTitle(
@@ -188,7 +188,12 @@ export default function HeroVisual({ sessions, tasks, startDay, timeZone }) {
                       ) || t("hero.studySession")}
                     </span>
                     <span>
-                      {clockRange(new Date(from), new Date(to), timeZone)}
+                      {clockRange(
+                        new Date(from),
+                        new Date(to),
+                        timeZone,
+                        shift,
+                      )}
                     </span>
                   </li>
                 ))}

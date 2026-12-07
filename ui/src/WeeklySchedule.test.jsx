@@ -12,9 +12,12 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkInKey } from "./plan.js";
 import WeeklySchedule from "./WeeklySchedule.jsx";
+
+const css = readFileSync("src/WeeklySchedule.css", "utf8");
 
 const tasks = [
   {
@@ -307,6 +310,74 @@ describe("WeeklySchedule", () => {
       screen.getByRole("button", { name: "Inspect move for Essay outline" }),
     );
     expect(screen.getByText("Other changes needed that time.")).toBeTruthy();
+  });
+
+  it("keeps Move and Pin above the replay overlay on a moved session", () => {
+    const previous = block(
+      "lab",
+      "2026-11-25T15:00:00Z",
+      "2026-11-25T15:30:00Z",
+    );
+    const current = block(
+      "lab",
+      "2026-11-26T17:00:00Z",
+      "2026-11-26T17:30:00Z",
+    );
+    render(
+      <WeeklySchedule
+        startDate={startDate}
+        timeZone={timeZone}
+        tasks={tasks}
+        sessions={[current]}
+        changes={{ moved: [{ previous, current }] }}
+        requestMove={() => {}}
+        onMoveSaved={() => {}}
+        now={new Date("2026-11-24T12:00:00Z")}
+      />,
+    );
+
+    const card = screen.getByText("Lab report").closest("li");
+    expect(card.classList.contains("moved")).toBe(true);
+    const move = within(card).getByRole("button", {
+      name: /^Move session for Lab report/,
+    });
+    const replay = within(card).getByRole("button", {
+      name: "Inspect move for Lab report",
+    });
+    // The overlay is absolutely positioned, so it only stays behind the
+    // other buttons when the stylesheet lifts them (`.moved .block-move`).
+    expect(
+      move.compareDocumentPosition(replay) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(css).toMatch(/\.moved \.block-move[^{]*\{[^}]*z-index:\s*1/);
+    expect(css).toMatch(/\.moved \.block-pin[^{]*\{[^}]*z-index:\s*1/);
+  });
+
+  it("names the zone on both slots of a replayed move across a clock change", async () => {
+    const previous = block(
+      "lab",
+      "2026-11-01T05:00:00Z",
+      "2026-11-01T05:30:00Z",
+    );
+    const current = block(
+      "lab",
+      "2026-11-01T06:00:00Z",
+      "2026-11-01T06:30:00Z",
+    );
+    render(
+      <WeeklySchedule
+        startDate="2026-11-01"
+        timeZone={timeZone}
+        tasks={tasks}
+        sessions={[current]}
+        changes={{ moved: [{ previous, current }] }}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Replay moves" }));
+    const replay = within(screen.getByRole("region", { name: "Move replay" }));
+    expect(replay.getByText("1:00–1:30 AM EDT")).toBeTruthy();
+    expect(replay.getByText("1:00–1:30 AM EST")).toBeTruthy();
   });
 
   it("tolerates missing sessions and tasks", () => {

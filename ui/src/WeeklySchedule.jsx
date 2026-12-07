@@ -302,7 +302,7 @@ export default function WeeklySchedule({
       setProjection(null);
       setMovedDay(null);
       setWeek(day < secondWeek[0].key ? 0 : 1);
-      setReplayDay({ day, run: (replaySelection?.run ?? 0) + 1 });
+      setReplayDay((current) => ({ day, run: (current?.run ?? 0) + 1 }));
     }
     setReplaySelection((current) => ({
       version: replayVersion,
@@ -622,6 +622,9 @@ function MoveReplay({
 
 function ReplaySlot({ label, session, timeZone, slotRef, color }) {
   const date = localDay(session.start, timeZone);
+  // Clocks change today: name the zone so repeated times stay distinct.
+  const bounds = dayBounds(date, timeZone);
+  const shift = bounds.end - bounds.start !== MINUTES_PER_DAY * 60000;
   return (
     <div className="move-replay__slot">
       <span>{label}</span>
@@ -629,7 +632,9 @@ function ReplaySlot({ label, session, timeZone, slotRef, color }) {
         <time dateTime={date}>
           {dayHeading().format(new Date(`${date}T00:00:00Z`))}
         </time>
-        <strong>{clockRange(session.start, session.end, timeZone)}</strong>
+        <strong>
+          {clockRange(session.start, session.end, timeZone, shift)}
+        </strong>
       </div>
     </div>
   );

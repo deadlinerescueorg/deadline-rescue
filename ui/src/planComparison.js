@@ -16,7 +16,7 @@ function adjacent(first, second) {
 }
 
 /** Group the solver's half-hour moves when both sides form the same run. */
-function mergeMoves(moves) {
+export function mergeMoves(moves) {
   const groups = [];
   for (const { previous, current } of [...moves].sort(
     (first, second) =>

@@ -42,4 +42,14 @@ describe("studyWeek", () => {
       studyWeek(sessions, new Map(), "2026-03-08", zone)[0].segments,
     ).toEqual([{ color: 0, minutes: 60 }]);
   });
+
+  it("flags blocks on a clock-change day so repeated hours stay distinct", () => {
+    const sessions = [
+      { task_id: "lab", start: "2026-11-01T05:00Z", end: "2026-11-01T05:30Z" },
+      { task_id: "lab", start: "2026-11-02T15:00Z", end: "2026-11-02T15:30Z" },
+    ];
+    const week = studyWeek(sessions, new Map(), "2026-11-01", zone);
+    expect(week[0].blocks[0].shift).toBe(true);
+    expect(week[1].blocks[0].shift).toBe(false);
+  });
 });

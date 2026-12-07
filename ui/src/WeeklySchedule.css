@@ -307,6 +307,18 @@
   z-index: 1;
 }
 
+/* The replay overlay covers the whole block, so Move and Pin sit above it.
+   The grid already positions them absolutely; agenda rows need position. */
+.moved .block-move,
+.moved .block-pin {
+  z-index: 1;
+}
+
+.agenda-block.moved .block-move,
+.agenda-block.moved .block-pin {
+  position: relative;
+}
+
 .grid-replay-flight {
   display: none;
   pointer-events: none;
