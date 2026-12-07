@@ -25,6 +25,9 @@ these seven steps and keep the rest for questions:
    (Dark, a palette).
 7. **Spanish:** **Settings → Language → Español**, then back.
 
+With time to spare, add steps from
+[Explore and adjust the plan](#optional-explore-and-adjust-the-plan).
+
 `ui/e2e/record-demo.spec.js` films exactly this path (see [Video](#video)).
 
 ```sh
@@ -303,6 +306,35 @@ de ET a America/New_York. Verifica la fecha límite.") and the extension email
 a file is read, so select **Español** first, then add the syllabus; a syllabus
 read in English keeps its English notes until it is read again.) The one thing that stays in
 English is the assignment titles, which come from the English syllabus.
+
+### Optional: explore and adjust the plan
+
+These need no model key and work in any workspace that has a plan
+(`?demo=missed` is the easiest). They are not in the rehearsal, so try each
+once before presenting.
+
+1. **Study-week chart:** the chart in the hero (**Explore study days**) shows
+   how much study time each day holds; hover or tab through the days.
+2. **Deadline map:** above the week grid, each assignment shows its study days,
+   its due date and the time left between the last session and the deadline.
+   **Find a study slot** lists open start times for an upcoming session;
+   **Missed sessions** with **Recover missed session** appear once a past
+   session is marked missed.
+3. **Move and pin:** drag a study block, or use its ↔ button, to open **Move
+   session**. The new time is checked first, then **Confirm move** (or
+   **Cancel**). The ◇ button pins a session so later replans keep it there.
+   Say: "You can move things by hand, and the planner checks the move first."
+4. **Replay moves:** after a replan that moved sessions (for example after
+   saving a rest rule), select **Replay moves** above the week grid to step
+   through each move, from its previous time to its new one. A replan that only
+   adds sessions has no moves, so the button does not appear.
+5. **Try a change:** under **Your plan**, select **Try a change**, then drag the
+   **Daily study limit** or choose **Block an evening**. **Compare plans** shows
+   the **Current plan** and the **Preview plan** side by side, with moved, added
+   and removed sessions. **Keep current plan** discards the preview; **Keep
+   preview as draft** saves the limits and makes a new draft, which still needs
+   approval. (Without a plan to compare, the buttons read **Apply changes** and
+   **Reset changes**.) Say: "Explore without committing."
 
 ### Optional: offline and install
 
