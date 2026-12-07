@@ -1,0 +1,27 @@
+export default {
+  "deadlineMap.timeline": "Cronología de tareas",
+  "deadlineMap.title": "Mapa de entregas",
+  "deadlineMap.legend": "● Día de estudio · ◆ Fecha de entrega · {zone}",
+  "deadlineMap.due": "Entrega el {time}",
+  "deadlineMap.buffer": "{time} entre la última sesión y la entrega",
+  "deadlineMap.before": "Empieza después de",
+  "deadlineMap.after": "Se necesita antes de",
+  "deadlineMap.noSessions": "No hay sesiones de estudio programadas.",
+  "deadlineMap.find": "Buscar horario de estudio",
+  "deadlineMap.recover": "Recuperar sesión perdida",
+  "deadlineMap.missed": "Sesiones perdidas",
+  "deadlineMap.searching": "Buscando horarios disponibles…",
+  "deadlineMap.noSlots":
+    "No hay horarios sugeridos para esta sesión. Prueba a replanificar.",
+  "deadlineMap.available": "Horarios disponibles",
+  "deadlineMap.shiftsOne": "Mueve una sesión",
+  "deadlineMap.newTime": "Nuevo horario",
+  "deadlineMap.shift": "{title} se movería de {from} a {to}.",
+  "deadlineMap.openSlot": "Este horario conserva el resto de las sesiones.",
+  "deadlineMap.save": "Guardar como borrador",
+  "deadlineMap.saving": "Guardando borrador…",
+  "deadlineMap.retry": "Buscar otros horarios",
+  "deadlineMap.close": "Cerrar selector de horarios",
+  "deadlineMap.status":
+    "La sesión se guardó en un borrador nuevo. Apruébalo para actualizar tu calendario.",
+};

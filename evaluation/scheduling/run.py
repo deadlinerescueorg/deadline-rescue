@@ -554,8 +554,15 @@ def repair_feedback(case: Scenario, reply: _Reply) -> str | None:
     if reply.output.status != "feasible":
         return None
     sessions = reply.output.sessions
+    # Keep the repair prompt comparable with earlier evaluation runs.
     findings = [
-        asdict(issue) for issue in validate_schedule(case.request, sessions)
+        {
+            "code": issue.code,
+            "task_id": issue.task_id,
+            "day": issue.day,
+            "prerequisite_id": issue.prerequisite_id,
+        }
+        for issue in validate_schedule(case.request, sessions)
     ] + _history_findings(case.request.completed_sessions, sessions)
     if not findings:
         return None

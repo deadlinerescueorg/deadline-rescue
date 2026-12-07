@@ -23,7 +23,7 @@
  * the view reopens after a reload, and its check-in is reported through
  * `onCheckedIn` like any other.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CheckIns from "./CheckIns.jsx";
 import {
   api,
@@ -32,6 +32,7 @@ import {
   requestJson,
   saveCalendar,
 } from "./api.js";
+import DeadlineMap from "./DeadlineMap.jsx";
 import FocusSession from "./FocusSession.jsx";
 import {
   finishTimer,
@@ -43,12 +44,16 @@ import {
   startTimer,
 } from "./focusTimer.js";
 import InfeasibleHelp from "./InfeasibleHelp.jsx";
+import PlanPins from "./PlanPins.jsx";
+import { PINS } from "./planPins.js";
 import { t, useI18n } from "./i18n/index.js";
 import {
   awaitingCheckIn,
   checkInKey,
   cleanTitle,
   durationWords,
+  localDay,
+  mergeSessions,
   plannedMinutes,
   studyDays,
 } from "./plan.js";
@@ -188,16 +193,27 @@ export default function ScheduleDraft({
   triageWanted = false,
   onTriage = () => {},
   onOpenRest,
+  onApplyLink,
+  pins = NO_LIST,
+  onPins,
 }) {
   const { t, lang } = useI18n();
   // The parent remounts this component (via its key) when the assistant
   // produces a new draft, so the initial value is the only one needed.
   const [draft, setDraft] = useState(initialDraft);
   // The draft on screen was made with "allow this once" for rest time.
+  const [mapTask, setMapTask] = useState(null);
+  const [calendarFocus, setCalendarFocus] = useState(null);
+  const [slotSource, setSlotSource] = useState(null);
+  const [savedSlotVersion, setSavedSlotVersion] = useState(null);
+  const [slotSaving, setSlotSaving] = useState(false);
+  const mapHeading = useRef(null);
+  const calendar = useRef(null);
   const [restOnce, setRestOnce] = useState(false);
   const [approvedVersion, setApprovedVersion] = useState(null);
   const [pending, setPending] = useState(null);
   const [error, setError] = useState(null);
+  const [pinConflicts, setPinConflicts] = useState(null);
   const activeRequest = useRef(null);
   const downloadButton = useRef(null);
   const statusLine = useRef(null);
@@ -235,6 +251,7 @@ export default function ScheduleDraft({
   }, [lang, draftVersion]);
   const plan = draft ?? restoredPlan;
   const version = plan?.version_id;
+  const currentSlot = slotSource?.version === version ? slotSource : null;
   const versionPath = version
     ? `/api/scheduling/versions/${encodeURIComponent(version)}`
     : null;
@@ -391,8 +408,8 @@ export default function ScheduleDraft({
 
   // Let the page lock other edits while a request here is in flight.
   useEffect(() => {
-    onBusy(pending !== null);
-  }, [pending, onBusy]);
+    onBusy(pending !== null || slotSaving);
+  }, [pending, slotSaving, onBusy]);
   useEffect(() => () => onBusy(false), [onBusy]);
 
   // The Approve button disappears on approval; keep focus nearby.
@@ -487,6 +504,12 @@ export default function ScheduleDraft({
         }),
       (preview) => {
         const status = preview?.result?.status;
+        if (preview?.result?.solver_status === "PIN_CONFLICT") {
+          setPinConflicts({
+            pinConflict: true,
+            violations: preview.result.violations,
+          });
+        } else setPinConflicts(null);
         if (
           status !== "feasible" &&
           status !== "optimal" &&
@@ -514,7 +537,11 @@ export default function ScheduleDraft({
 
   // Let the summary at the top start a plan with the same request.
   const planningDisabled =
-    disabled || pending !== null || !startDate || !timeZone.trim();
+    disabled ||
+    pending !== null ||
+    slotSaving ||
+    !startDate ||
+    !timeZone.trim();
   const generate = () => schedule(previousVersion ? "replan" : "generate");
   useEffect(() => {
     if (!controlsRef) return;
@@ -523,6 +550,85 @@ export default function ScheduleDraft({
       controlsRef.current = null;
     };
   });
+
+  const requestMove = useCallback(
+    (body, signal) =>
+      requestJson(`${versionPath}/move`, { ...json(body), signal }),
+    [versionPath],
+  );
+
+  function saveMove(preview) {
+    setPinConflicts(null);
+    setDraft(preview);
+    setError(null);
+    setApprovedVersion(null);
+    onTriage(preview.result.status === "triage");
+    onDraftVersion(preview.version_id, preview.history_entry);
+  }
+
+  function showDay(instant, scroll = false) {
+    if (!instant) return;
+    setCalendarFocus((current) => ({
+      day: localDay(instant, plan.timezone),
+      revision: (current?.revision ?? 0) + 1,
+    }));
+    if (scroll) calendar.current?.scrollIntoView?.({ block: "start" });
+  }
+
+  function selectMapTask(task) {
+    if (slotSaving) return;
+    setMapTask(task.id);
+    setSlotSource(null);
+    const study = mergeSessions(sessions).filter(
+      (block) => block.task_id === task.id,
+    );
+    showDay(
+      study.find((block) => Date.parse(block.start) >= now.getTime())?.start ??
+        study[0]?.start,
+    );
+  }
+
+  function selectSlotSource(source) {
+    setSlotSource(source && { ...source, version });
+  }
+
+  function startRecovery(block) {
+    setMapTask(block.task_id);
+    selectSlotSource({ block, recover: true });
+    mapHeading.current?.focus();
+  }
+
+  function saveSlot(preview, target, taskId) {
+    setMapTask(taskId);
+    setSlotSource(null);
+    setSavedSlotVersion(preview.version_id);
+    showDay(target);
+    saveMove(preview);
+    mapHeading.current?.focus();
+  }
+
+  function updatePin(block, enabled) {
+    return run(
+      "pin",
+      (signal) =>
+        requestJson(PINS, {
+          ...json(
+            {
+              task_id: block.task_id,
+              start: block.start,
+              enabled,
+              version_id: version,
+            },
+            "PUT",
+          ),
+          signal,
+        }),
+      (result) => {
+        onPins?.(result.pins);
+        setPinConflicts(null);
+      },
+    );
+  }
 
   function approve() {
     return run(
@@ -547,7 +653,7 @@ export default function ScheduleDraft({
     );
   }
 
-  const locked = disabled || pending !== null;
+  const locked = disabled || pending !== null || slotSaving;
   let draftStatus = approved
     ? approvalSummary(
         sessions ?? [],
@@ -778,6 +884,7 @@ export default function ScheduleDraft({
           disabled={locked}
           onChecked={listChecked}
           onReplan={() => schedule("replan")}
+          onRecover={!unfit ? startRecovery : undefined}
           timer={timer}
           onStart={startFocus}
           onReturn={showFocus}
@@ -799,16 +906,71 @@ export default function ScheduleDraft({
       {/* The recap's sentence is written by the server in the chosen language,
           so a language switch loads it afresh. */}
       {plan && <WeeklyRecap key={lang} />}
+      <PlanPins
+        pins={pins ?? NO_LIST}
+        tasks={tasks}
+        timeZone={plan?.timezone ?? timeZone}
+        error={pinConflicts}
+        disabled={locked}
+        onUnpin={(pin) => updatePin(pin, false)}
+        onShow={plan ? (instant) => showDay(instant, true) : undefined}
+      />
       {plan && (
-        <WeeklySchedule
-          startDate={plan.start_date}
-          timeZone={plan.timezone}
-          tasks={calendarTasks}
-          busy={busy}
-          sessions={sessions ?? []}
-          changes={draft?.changes}
-          awaiting={awaiting}
-        />
+        <>
+          <DeadlineMap
+            tasks={tasks}
+            sessions={sessions ?? NO_LIST}
+            startDate={plan.start_date}
+            timeZone={plan.timezone}
+            now={now}
+            versionPath={versionPath}
+            disabled={locked}
+            canFind={Boolean(versionPath && !stale)}
+            missed={
+              approved && !unfit
+                ? checkIns.filter((entry) => entry.outcome === "missed")
+                : NO_LIST
+            }
+            selected={mapTask}
+            onSelect={selectMapTask}
+            onShow={(instant) => showDay(instant, true)}
+            source={currentSlot}
+            onSource={selectSlotSource}
+            onSaved={saveSlot}
+            onSaving={setSlotSaving}
+            headingRef={mapHeading}
+            onApplyLink={onApplyLink}
+            pins={pins}
+          />
+          {version && savedSlotVersion === version && (
+            <p role="status">{t("deadlineMap.status")}</p>
+          )}
+          <div ref={calendar}>
+            <WeeklySchedule
+              key={calendarFocus?.revision ?? 0}
+              initialDay={calendarFocus?.day}
+              highlightedTask={mapTask}
+              startDate={plan.start_date}
+              timeZone={plan.timezone}
+              tasks={calendarTasks}
+              busy={busy}
+              sessions={sessions ?? []}
+              changes={draft?.changes}
+              replayMoves={draft?.replay_moves}
+              replayVersion={version}
+              awaiting={awaiting}
+              now={now}
+              requestMove={versionPath && !stale ? requestMove : undefined}
+              moveDisabled={locked}
+              onMoveSaved={saveMove}
+              pins={pins ?? NO_LIST}
+              pinConflicts={pinConflicts}
+              onPin={onPins && !stale ? updatePin : undefined}
+              playheadTasks={!stale ? tasks : undefined}
+              checkIns={checkIns}
+            />
+          </div>
+        </>
       )}
     </div>
   );

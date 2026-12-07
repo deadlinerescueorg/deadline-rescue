@@ -3,6 +3,8 @@ export default {
   "settings.title": "Settings",
   "settings.close": "Close",
   "settings.closeLabel": "Close settings",
+  "settings.jump": "Jump to",
+  "settings.jumpLabel": "Jump to a section",
   "settings.language.title": "Language",
   "settings.language.legend": "Interface language",
   "settings.language.auto": "Match my browser",

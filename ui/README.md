@@ -18,13 +18,15 @@ The page leads with a one-sentence summary of where the student stands (`src/sum
 
 Use **Try a change** in the plan panel to preview a new daily limit or an evening off. The calendar and deadline summary update after each edit. **Apply changes** saves the limits and generates a draft for review.
 
+After a replan moves sessions, select **Replay moves** from the weekly schedule or select a moved block. Step through the old and new times and read each move's scheduling explanation. Reduced motion keeps the comparison still.
+
 ### Session check-ins
 
 `src/CheckIns.jsx` renders **How did it go?** in the plan panel for sessions of the approved plan whose end time has passed and that have no check-in (`awaitingCheckIn` in `src/plan.js`; `src/useNow.js` re-reads the clock each minute). Each row has **Done**, **Partly** (15, 30 or 45 minute buttons that fit the session, and an **Other minutes** field up to its length) and **Missed**, each a plain button reachable by keyboard. The answer goes to `POST /api/scheduling/versions/{id}/checkins`; the result ("Nice. 1 hour logged.") is announced in a polite live region that takes focus, because the pressed row disappears. **Missed**, **Partly** and a **Done** that ends the plan then show **Replan the rest of my week**, which runs the same replan as **Replan, keeping what I can**. `App.jsx` keeps recorded check-ins per version (seeded from `latest-approved`) and reloads saved work without the full refresh, so doing the plan does not set the approval aside. `WeeklySchedule` marks each waiting session with a "How did it go?" link to the list. Tests: `CheckIns.test.jsx`, the check-in cases in `App.flows.test.jsx` and `plan.test.js`, and `e2e/scenario-2-missed.spec.js`.
 
 ## Fonts and themes
 
-Fonts are self-hosted from npm (OFL): Newsreader for headings and Lexend for everything else. Motion is limited to the summary settling in and the drawer opening, both skipped under `prefers-reduced-motion`.
+Fonts are self-hosted from npm (OFL): Newsreader for headings and Lexend for everything else. The banner's canvas shows seven days of scheduled study time starting today in the planning time zone. Its columns grow into place when the plan changes, and the grid responds to pointer movement. Select any day to see its sessions and times. Reduced motion keeps the finished chart still and skips the summary and drawer animations.
 
 Every colour token in `src/style.css` is `light-dark(light, dark)`. **Settings → Appearance** (`src/AppearanceSettings.jsx`) offers a mode (**Match system**, the default, **Light** or **Dark**) and a palette (**Green**, the default, **Blue**, **Purple** or **Pink**), saved in localStorage by `src/theme.js` and applied as `data-theme` and `data-palette` on `<html>`. A palette swaps only the accent and surface tokens; the alert, daybreak and assignment colours stay the same. `public/theme-init.js` is a small same-origin script in `<head>` that applies the saved choice before first paint (no inline script, so a `script-src 'self'` policy allows it). `src/themeContrast.test.js` reads the tokens from the stylesheet and checks WCAG AA contrast for every palette in both modes.
 

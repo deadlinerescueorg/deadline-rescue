@@ -3,6 +3,8 @@ export default {
   "settings.title": "Ajustes",
   "settings.close": "Cerrar",
   "settings.closeLabel": "Cerrar ajustes",
+  "settings.jump": "Ir a",
+  "settings.jumpLabel": "Ir a una sección",
   "settings.language.title": "Idioma",
   "settings.language.legend": "Idioma de la aplicación",
   "settings.language.auto": "Usar el de mi navegador",

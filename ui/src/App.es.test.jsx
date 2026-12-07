@@ -75,9 +75,13 @@ describe("App in Spanish", () => {
       LOAD_WAIT,
     );
     await userEvent.click(screen.getByRole("button", { name: "Ajustes" }));
-    expect(await screen.findByText("Historial de planes")).toBeTruthy();
+    // The "Ir a" list repeats each section name as a link, so ask for the
+    // heading itself.
+    expect(
+      await screen.findByRole("heading", { name: "Historial de planes" }),
+    ).toBeTruthy();
     expect(screen.getByText("Aún no hay planes.")).toBeTruthy();
-    expect(screen.getByText("Apariencia")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Apariencia" })).toBeTruthy();
     expect(screen.queryByText("Plan history")).toBeNull();
   });
 

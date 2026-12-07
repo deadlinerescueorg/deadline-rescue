@@ -123,6 +123,13 @@ _EN: Final[dict[str, str]] = {
     ),
     "not_found_tail": " I'm happy to help with the rest of your plan in the meantime.",
     "meanwhile": "{core} Meanwhile, this turn: {done}.",
+    "no_documents": (
+        "I don't have your syllabus yet — upload it and I can check that for you."
+    ),
+    "no_documents_attached": (
+        "That file is only attached to this chat, so I can't check policies "
+        "in it yet. Save it as one of your documents and I can check that for you."
+    ),
     "unverified_quote": "[a quote I could not verify was removed]",
     "no_changes": "Your plan and records were not changed.",
     "already_done": "Already done this turn: {done}. Nothing else changed.",
@@ -146,6 +153,7 @@ _EN: Final[dict[str, str]] = {
     ),
     "try_again": " Please try again in a moment.",
     "ask_due_time": "What time on {date} is it due?",
+    "due_time_earlier": "the time you mentioned earlier",
     "model_failure": "{detail} {changes}{again}",
     "busy_daily": "The assistant is busy and has reached its daily message limit.",
     "too_fast": "You are sending messages faster than the assistant allows.",
@@ -168,6 +176,12 @@ _ES: Final[dict[str, str]] = {
     ),
     "not_found_tail": " Mientras tanto, con gusto te ayudo con el resto de tu plan.",
     "meanwhile": "{core} Mientras tanto, esto quedó listo: {done}.",
+    "no_documents": ("Todavía no tengo tu sílabo — súbelo y puedo revisarlo por ti."),
+    "no_documents_attached": (
+        "Ese archivo solo está adjunto a este chat, así que todavía no puedo "
+        "revisar políticas en él. Guárdalo como uno de tus documentos y puedo "
+        "revisarlo por ti."
+    ),
     "unverified_quote": "[se eliminó una cita que no pude verificar]",
     "no_changes": "No cambié tu plan ni tus registros.",
     "already_done": "Esto ya quedó hecho: {done}. No cambió nada más.",
@@ -191,6 +205,7 @@ _ES: Final[dict[str, str]] = {
     ),
     "try_again": " Inténtalo de nuevo en un momento.",
     "ask_due_time": "¿A qué hora vence el {date}?",
+    "due_time_earlier": "la hora que mencionaste antes",
     "model_failure": "{detail} {changes}{again}",
     "busy_daily": (
         "El asistente está muy ocupado y llegó a su límite diario de mensajes."
