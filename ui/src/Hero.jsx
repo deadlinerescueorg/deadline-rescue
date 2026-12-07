@@ -9,6 +9,7 @@
  */
 import { useI18n } from "./i18n/index.js";
 import HeroVisual from "./HeroVisual.jsx";
+import useNow from "./useNow.js";
 import {
   cleanTitle,
   clockRange,
@@ -46,7 +47,7 @@ export default function Hero({
   addVisible = false,
 }) {
   const { t, tRich } = useI18n();
-  const now = new Date();
+  const now = useNow();
   const { title, detail, action } = summary({
     ready,
     tasks,
