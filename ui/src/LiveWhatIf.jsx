@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { json, requestJson } from "./api.js";
 import { dateTimeFormat } from "./i18n/format.js";
 import { useI18n } from "./i18n/index.js";
+import PlanComparison from "./PlanComparison.jsx";
 import { durationShort, zoneName } from "./plan.js";
 import { CONSTRAINTS, MAX_BLOCKED } from "./StudyLimits.jsx";
 import {
@@ -64,6 +65,7 @@ function useLivePreview(body, key, enabled) {
 export default function LiveWhatIf({
   startDate,
   timeZone,
+  baselineVersion,
   tasks,
   busy = [],
   disabled = false,
@@ -153,6 +155,7 @@ export default function LiveWhatIf({
     ? JSON.stringify({
         start_date: startDate,
         timezone: timeZone,
+        ...(baselineVersion ? { baseline_version_id: baselineVersion } : {}),
         limits: proposal,
       })
     : null;
@@ -160,21 +163,39 @@ export default function LiveWhatIf({
   const locked = disabled || saving || !validWindow;
   const outcome = useLivePreview(body, key, open && !locked);
   const result = body && outcome?.result;
+  const canShowCalendar =
+    result?.status === "fits" || result?.status === "triage";
 
   async function apply() {
     if (locked || !result) return;
     setSaving(true);
     try {
       await run("live-what-if", async () => {
+        let draft;
         try {
-          await requestJson(CONSTRAINTS, json(proposal, "PUT"));
+          if (canShowCalendar) {
+            draft = await requestJson(
+              `${WHAT_IF}/apply-limits`,
+              json({
+                start_date: startDate,
+                timezone: timeZone,
+                baseline_version_id: result.baseline_version_id,
+                limits: proposal,
+                preview_revision: result.preview_revision,
+                status: result.status,
+                sessions: result.sessions,
+              }),
+            );
+          } else {
+            await requestJson(CONSTRAINTS, json(proposal, "PUT"));
+          }
         } catch (error) {
           if (error.status === 409) reload();
           throw error;
         }
         setOpen(false);
-        await onSaved(result.status);
-        return t("studyLimits.savedReplan");
+        await onSaved(result.status, draft);
+        return t(draft ? "whatIf.compare.saved" : "studyLimits.savedReplan");
       });
     } finally {
       setSaving(false);
@@ -199,8 +220,6 @@ export default function LiveWhatIf({
     daily === null
       ? t("whatIf.live.unlimited")
       : t("studyLimits.perDay", { time: durationShort(daily) });
-  const canShowCalendar =
-    result?.status === "fits" || result?.status === "triage";
   const lines = (result?.explanation ?? "").split("\n").filter(Boolean);
 
   return (
@@ -325,9 +344,36 @@ export default function LiveWhatIf({
                         </ul>
                       </details>
                     )}
+                    {canShowCalendar && result.has_baseline && (
+                      <PlanComparison
+                        {...{ result, startDate, timeZone, tasks }}
+                      />
+                    )}
+                    {canShowCalendar && (
+                      <details open={!result.has_baseline}>
+                        <summary>{t("whatIf.compare.calendar")}</summary>
+                        {!result.has_baseline && (
+                          <p className="hint">
+                            {t("whatIf.compare.noBaseline")}
+                          </p>
+                        )}
+                        <WeeklySchedule
+                          startDate={startDate}
+                          timeZone={timeZone}
+                          tasks={tasks}
+                          sessions={result.sessions}
+                          changes={result.changes}
+                          busy={[...busy, ...proposal.blocked]}
+                        />
+                      </details>
+                    )}
                     <div className="actions">
                       <button type="button" disabled={locked} onClick={apply}>
-                        {t("whatIf.live.apply")}
+                        {t(
+                          canShowCalendar
+                            ? "whatIf.compare.keep"
+                            : "whatIf.live.apply",
+                        )}
                       </button>
                       <button
                         type="button"
@@ -336,22 +382,17 @@ export default function LiveWhatIf({
                         onClick={() => {
                           setDraftDaily(undefined);
                           setEvening("");
+                          setAttempt((n) => n + 1);
                           slider.current?.focus();
                         }}
                       >
-                        {t("whatIf.live.reset")}
+                        {t(
+                          result.has_baseline
+                            ? "whatIf.compare.keepCurrent"
+                            : "whatIf.live.reset",
+                        )}
                       </button>
                     </div>
-                    {canShowCalendar && (
-                      <WeeklySchedule
-                        startDate={startDate}
-                        timeZone={timeZone}
-                        tasks={tasks}
-                        sessions={result.sessions}
-                        changes={result.changes}
-                        busy={[...busy, ...proposal.blocked]}
-                      />
-                    )}
                   </section>
                 )}
               </>

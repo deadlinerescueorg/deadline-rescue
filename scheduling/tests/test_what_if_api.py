@@ -4,7 +4,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -25,6 +25,7 @@ ZONE = "America/New_York"
 NOW = datetime(2026, 11, 25, 14, tzinfo=UTC)
 WINDOW = {"start_date": "2026-11-25", "timezone": ZONE}
 WHAT_IF = "/api/scheduling/what-if"
+APPLY_WHAT_IF = WHAT_IF + "/apply-limits"
 LAB = "fd24e7ba-1d9c-4c55-bfa9-c8042ee23a01"
 ESSAY = "43c1c4f4-5bd4-44a0-abfa-795e77d78002"
 QUIZ = "8a3f2c1e-6b7d-4e5f-9a0b-1c2d3e4f5a6b"
@@ -192,6 +193,99 @@ class WhatIfSideEffectTests(WhatIfTestCase):
 
 class WhatIfPlanTests(WhatIfTestCase):
     """The would-be plan, its diff and its status."""
+
+    def test_compares_the_selected_draft_instead_of_the_approved_plan(self) -> None:
+        """Return the exact future baseline used for calculating the changes."""
+        self.client.put(
+            "/api/scheduling/constraints", json={"daily_max_minutes": 120}
+        ).raise_for_status()
+        draft = self.client.post("/api/scheduling/preview", json=WINDOW).json()
+        self.assertNotEqual(
+            blocks(draft["result"]["sessions"]), blocks(self.baseline["sessions"])
+        )
+        before = self.snapshot()
+        response = self.what_if(
+            baseline_version_id=draft["version_id"], limits={"daily_max_minutes": 60}
+        )
+        response.raise_for_status()
+        result = response.json()
+        self.assertEqual(result["baseline_sessions"], draft["result"]["sessions"])
+        expected = blocks(result["baseline_sessions"])
+        changes = result["changes"]
+        expected -= blocks(changes["removed"])
+        expected -= blocks([move["previous"] for move in changes["moved"]])
+        expected |= blocks(changes["added"])
+        expected |= blocks([move["current"] for move in changes["moved"]])
+        self.assertEqual(blocks(result["sessions"]), expected)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_comparison_cannot_read_another_workspaces_plan(self) -> None:
+        """The optional baseline must belong to the calling workspace."""
+        with TestClient(app) as another:
+            response = another.post(
+                WHAT_IF,
+                json={
+                    **WINDOW,
+                    "baseline_version_id": self.baseline["version_id"],
+                    "limits": {"daily_max_minutes": 240},
+                },
+            )
+            self.assertEqual(response.status_code, 404)
+
+    def test_keep_saves_the_exact_preview_as_a_new_draft(self) -> None:
+        """Save settings and exact validated sessions while preserving approval."""
+        limits = {"daily_max_minutes": 90, "revision": 0}
+        preview = self.what_if(limits=limits).json()
+        self.assertIn(preview["status"], ("fits", "triage"))
+        payload = {
+            **WINDOW,
+            "limits": limits,
+            "baseline_version_id": self.baseline["version_id"],
+            "preview_revision": preview.get("preview_revision"),
+            "status": preview["status"],
+            "sessions": preview["sessions"],
+        }
+        kept = self.client.post(APPLY_WHAT_IF, json=payload)
+        kept.raise_for_status()
+        draft = kept.json()
+        self.assertEqual(draft["result"]["sessions"], preview["sessions"])
+        self.assertEqual(draft["changes"], preview["changes"])
+        self.assertNotEqual(draft["version_id"], self.baseline["version_id"])
+        current = self.client.get("/api/scheduling/versions/latest-approved").json()
+        self.assertEqual(current["plan"]["version_id"], self.baseline["version_id"])
+        effective = self.client.get("/api/scheduling/constraints").json()
+        self.assertEqual(effective["daily_max_minutes"], 90)
+        self.assertEqual(effective["revision"], 1)
+        after = self.snapshot()
+        self.assertEqual(self.client.post(APPLY_WHAT_IF, json=payload).status_code, 409)
+        self.assertEqual(self.snapshot(), after)
+
+    def test_keep_rejects_expired_sessions_and_changed_assignments(self) -> None:
+        """A stale preview changes neither the limits nor the saved plan."""
+        limits = {"daily_max_minutes": 90, "revision": 0}
+        preview = self.what_if(limits=limits).json()
+        payload = {
+            **WINDOW,
+            "limits": limits,
+            "preview_revision": preview.get("preview_revision"),
+            "status": preview["status"],
+            "sessions": preview["sessions"],
+        }
+        start = datetime.fromisoformat(preview["sessions"][0]["start"])
+        before = self.snapshot()
+        with patch.dict(
+            app.dependency_overrides,
+            {planning_time: lambda: start + timedelta(minutes=1)},
+        ):
+            self.assertEqual(
+                self.client.post(APPLY_WHAT_IF, json=payload).status_code, 409
+            )
+        self.assertEqual(self.snapshot(), before)
+
+        self.confirm([assignment(ESSAY, "Essay", "2026-11-30T17:00:00", 210)])
+        before = self.snapshot()
+        self.assertEqual(self.client.post(APPLY_WHAT_IF, json=payload).status_code, 409)
+        self.assertEqual(self.snapshot(), before)
 
     def test_a_new_task_that_fits_adds_sessions_and_says_so_calmly(self) -> None:
         """The summary names what was added and ends with the good news."""

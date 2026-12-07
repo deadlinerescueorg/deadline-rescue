@@ -84,6 +84,7 @@ test("the planner previews the slider and an evening before applying both", asyn
     await page.getByLabel("Block an evening").selectOption("2026-12-10");
 
     const preview = page.getByRole("region", { name: "Preview schedule" });
+    await preview.getByText("View preview calendar", { exact: true }).click();
     await expect(
       preview.getByRole("region", { name: "Weekly schedule" }),
     ).toBeVisible();
@@ -92,9 +93,12 @@ test("the planner previews the slider and an evening before applying both", asyn
 
     const draft = page.waitForResponse(
       (res) =>
-        res.request().method() === "POST" && res.url().endsWith("/replan"),
+        res.request().method() === "POST" &&
+        res.url().endsWith("/what-if/apply-limits"),
     );
-    await preview.getByRole("button", { name: "Apply changes" }).click();
+    await preview
+      .getByRole("button", { name: "Keep preview as draft" })
+      .click();
     const result = await draft;
     expect(result.ok()).toBeTruthy();
     expect(["optimal", "feasible", "triage"]).toContain(

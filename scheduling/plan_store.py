@@ -155,12 +155,18 @@ class PlanStore:
             )
         )
 
-    def save_draft(self, plan: StoredPlanVersion) -> StoredPlanVersion:
+    def save_draft(
+        self,
+        plan: StoredPlanVersion,
+        *,
+        updated_constraints: tuple[StudentConstraints, int] | None = None,
+    ) -> StoredPlanVersion:
         """Save a caller-built, unapproved version after validating it.
 
         Use a fresh ``version_id``. A ``triage`` version may leave work
         unplanned and is validated as a partial plan, now and whenever it is
         read back for approval or export; any other version must be complete.
+        Passing new limits and their expected revision saves both in one transaction.
         """
         if not plan.owner.strip():
             raise ValueError("A workspace is required before saving a draft.")
@@ -181,6 +187,9 @@ class PlanStore:
             },
         )
         with self._database() as database:
+            if updated_constraints is not None:
+                limits, revision = updated_constraints
+                _change_constraints(database, plan.owner, lambda _: limits, revision)
             database.execute(
                 "INSERT INTO plan_versions (owner, version_id, snapshot)"
                 " VALUES (?, ?, ?)",
@@ -704,27 +713,7 @@ class PlanStore:
         if not owner.strip():
             raise ValueError("A workspace is required before saving constraints.")
         with self._database() as database:
-            database.execute("BEGIN IMMEDIATE")
-            row = database.execute(
-                "SELECT data, revision FROM workspace_constraints WHERE owner = ?",
-                (owner,),
-            ).fetchone()
-            revision = 0 if row is None else int(row[1])
-            if expected_revision is not None and expected_revision != revision:
-                raise StaleConstraintsError
-            current = (
-                StudentConstraints()
-                if row is None
-                else StudentConstraints.model_validate_json(row[0])
-            )
-            updated = change(current)
-            database.execute(
-                "INSERT INTO workspace_constraints (owner, data) VALUES (?, ?)"
-                " ON CONFLICT(owner) DO UPDATE SET data = excluded.data,"
-                " revision = workspace_constraints.revision + 1",
-                (owner, updated.model_dump_json()),
-            )
-        return updated, revision + 1
+            return _change_constraints(database, owner, change, expected_revision)
 
     def save_constraints(
         self,
@@ -737,6 +726,36 @@ class PlanStore:
         return self.update_constraints(
             owner, lambda _: constraints, expected_revision=expected_revision
         )[0]
+
+
+def _change_constraints(
+    database: sqlite3.Connection,
+    owner: str,
+    change: Callable[[StudentConstraints], StudentConstraints],
+    expected_revision: int | None,
+) -> tuple[StudentConstraints, int]:
+    """Lock and update limits within the caller's transaction."""
+    database.execute("BEGIN IMMEDIATE")
+    row = database.execute(
+        "SELECT data, revision FROM workspace_constraints WHERE owner = ?",
+        (owner,),
+    ).fetchone()
+    revision = 0 if row is None else int(row[1])
+    if expected_revision is not None and expected_revision != revision:
+        raise StaleConstraintsError
+    current = (
+        StudentConstraints()
+        if row is None
+        else StudentConstraints.model_validate_json(row[0])
+    )
+    updated = change(current)
+    database.execute(
+        "INSERT INTO workspace_constraints (owner, data) VALUES (?, ?)"
+        " ON CONFLICT(owner) DO UPDATE SET data = excluded.data,"
+        " revision = workspace_constraints.revision + 1",
+        (owner, updated.model_dump_json()),
+    )
+    return updated, revision + 1
 
 
 def _read_constraints(
