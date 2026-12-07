@@ -1041,10 +1041,13 @@ export default function App() {
     <>
       <div inert={settingsOpen || undefined}>
         <header className="page-header">
-          <span className="brand">{t("common.appName")}</span>
+          <span className="brand">
+            <img src="/icons/icon.svg" alt="" width="36" height="36" />
+            {t("common.appName")}
+          </span>
           <button
             type="button"
-            className="secondary"
+            className="secondary header-settings"
             ref={settingsButton}
             aria-haspopup="dialog"
             onClick={() => setSettingsOpen(true)}
@@ -1124,7 +1127,10 @@ export default function App() {
                     <SectionStatus section="checklist" feedback={feedback} />
                   )}
                   {showAdd ? (
-                    <section aria-labelledby="add-title" className="panel">
+                    <section
+                      aria-labelledby="add-title"
+                      className="panel workflow-panel"
+                    >
                       <div className="panel-head">
                         <h2 id="add-title" ref={headings.add} tabIndex={-1}>
                           {t("app.steps.add")}
@@ -1203,7 +1209,10 @@ export default function App() {
                     )
                   )}
                   {drafts.length > 0 && (
-                    <section aria-labelledby="review-title" className="panel">
+                    <section
+                      aria-labelledby="review-title"
+                      className="panel workflow-panel"
+                    >
                       <div className="panel-head">
                         <h2
                           id="review-title"
@@ -1245,7 +1254,10 @@ export default function App() {
               </ErrorBoundary>
               {showPlan && (
                 <ErrorBoundary name={t("app.boundary.schedule")}>
-                  <section aria-labelledby="plan-title" className="panel plan">
+                  <section
+                    aria-labelledby="plan-title"
+                    className="panel plan workflow-panel"
+                  >
                     <div className="panel-head">
                       <h2 id="plan-title" ref={headings.plan} tabIndex={-1}>
                         {t("app.steps.plan")}
