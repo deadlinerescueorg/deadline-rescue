@@ -83,6 +83,23 @@ export all work. See [Bring your own key](docs/agent.md#bring-your-own-key).
 Database paths, timeouts, identity-proxy and other settings are in
 [Configuration](ARCHITECTURE.md#configuration).
 
+### Talk to the agent
+
+1. Open **Settings → Assistant**, choose Gemini or OpenRouter, paste your own
+   key, select **Test key**, then **Save**. A free key from
+   [Google AI Studio](https://aistudio.google.com/apikey) works.
+2. Type in the **assistant** column, for example:
+   - "When is Problem Set 3 due?" (searches saved records)
+   - "I missed yesterday's session on Problem Set 3" (proposes a progress
+     change; nothing is saved until you select **Apply**)
+   - "Approve my plan and export my calendar" (refused: only the
+     **Approve this plan** button approves, and export needs a current
+     approved plan)
+3. Expand **Action log** under a reply to see which tools ran.
+
+For a workspace that already has assignments and a plan, use the demo
+below and open `?demo=missed`.
+
 ## Run the demo
 
 ```sh
