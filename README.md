@@ -30,9 +30,9 @@ More screenshots are in the [visual tour](#visual-tour).
 
 ## Team
 
-Kaitlyn Bassford built most of the project: 607 of the 636 non-merge commits
-by the three team members, and 132 of the 134 merged pull requests authored
-by them. Details and the git evidence are in
+Trisha Raji Srikanth built the intake foundation, Yicheng Liu built the
+scheduling core, and Kaitlyn Bassford built the agent, the UI, the integration
+and the later features. Details and the git evidence are in
 [docs/contributions.md](docs/contributions.md).
 
 | Member | Role | Built | Handoff |

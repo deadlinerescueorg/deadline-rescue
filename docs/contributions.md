@@ -2,11 +2,10 @@
 
 Who built what, from git history and the handoff docs
 ([intake](intake.md), [scheduling](scheduling.md), [agent](agent.md)).
-Kaitlyn Bassford built most of the project, including the agent, the whole
-React UI, the integration of the three parts, and most of the later features,
-evaluations, tooling and CI. Trisha Raji Srikanth built the first intake
-foundation and Yicheng Liu built the scheduling core, and both are the base
-the rest was built on.
+Trisha Raji Srikanth built the first intake foundation, Yicheng Liu built the
+scheduling core, and Kaitlyn Bassford built the agent, the React UI, the
+integration of the three parts, and the later features, evaluations, tooling
+and CI on top of them. The counts below come from git history.
 
 | | Kaitlyn Bassford | Yicheng Liu | Trisha Raji Srikanth |
 | --- | --- | --- | --- |
@@ -64,7 +63,7 @@ request #18.
 persistence and its tests, assignment progress and plan history, and the
 24-bundle intake evaluation in `evaluation/intake/`. The initial repository
 commit, and pull request #108 (partial-plan history and isolated uploads).
-Pull requests #1 to #26 were opened from branches in her repository and
+Pull requests #1 to #26 were opened from branches in Trisha's repository and
 merged by Kaitlyn.
 
 ## How the numbers were counted
