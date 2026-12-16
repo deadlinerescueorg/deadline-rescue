@@ -196,7 +196,7 @@ quota; see [docs/agent.md](docs/agent.md) and [evaluation/](evaluation/).
 | [`scripts/`](scripts/) | Demo seeder, evaluation drift checker, repo checks, publishing helpers |
 | [`examples/`](examples/) | Sample assignment PDF and text and a class calendar |
 | [`docs/`](docs/) | Design document, handoffs, proposal, demo runbook, slides, screenshots |
-| [`.github/`](.github/) | CI workflows, repository rulesets, Dependabot |
+| [`.github/`](.github/WORKFLOWS.md) | CI workflows, repository rulesets, Dependabot |
 
 Top-level files: [`ARCHITECTURE.md`](ARCHITECTURE.md), `requirements.lock`
 (exact versions used by CI, generated), `requirements-dev.txt`,
